@@ -296,7 +296,7 @@ ui.Scrollbar.Label ui.Settings.Title
 ui.SettingsCategory.Description ui.SettingsDialog.Label ui.SettingsItem.Title
 ui.SettingsItem.Description ui.SidebarButton.Text
 ui.Skeleton.Label ui.Stepper.Label ui.StepperStep.Label
-ui.StepperStep.Description ui.TagInput.Label
+ui.StepperStep.Description
 ui.TagInput.Placeholder ui.TimeField.Label
 ui.ToggleGroup.Label ui.Toolbar.Label ui.ToolbarGroup.Label
 ui.Tree.Label
