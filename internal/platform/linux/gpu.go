@@ -1611,7 +1611,12 @@ func gpuRenderCallback(area, context, data uintptr) uintptr {
 }
 
 func gpuUnrealizeCallback(area, data uintptr) {
-	w, v := nativeOf(data, area)
+	// Not nativeOf, which finds nothing once the window closes: the views of a closing window go parents first, so a nested area is unrealized here before its own view is deleted, and this is the last moment its context can be made current to free what the view holds.
+	w := windowOf(data)
+	if w == nil {
+		return
+	}
+	v := w.natives[area]
 	if v == nil || v.gpu == nil || v.gpu.area != area {
 		return
 	}
