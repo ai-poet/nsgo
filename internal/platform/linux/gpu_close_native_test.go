@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -29,50 +28,53 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 `)
 	supported, drawn := make(chan bool, 1), make(chan struct{}, 1)
-	title := "nsgo-close-gpu"
-	w, closeWin := openTestWindow(t, func(cx *core.Scope) core.Node {
-		cx.SetTitle(title)
-		supported <- cx.Env().SupportsGPU()
-		if cx.Env().SupportsGPU() {
-			desktop.OpenWindow(cx, desktop.WindowOptions{Title: "GPU", Width: 200, Height: 200}, func(cx *core.Scope) core.Node {
-				var pipe *gpu.Pipeline
-				view := gpu.View(cx, gpu.ViewProps{
-					Style:   core.Style{Width: driver.Pt(100), Height: driver.Pt(100)},
-					OnError: func(err gpu.Error) { t.Errorf("gpu.View: %v", err) },
-					OnReady: func(dev *gpu.Device) {
-						var err error
-						pipe, err = dev.CreatePipeline(cx, gpu.PipelineDesc{
-							Vertex:    gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
-							Fragment:  gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
-							Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList},
-							Targets:   []gpu.ColorTargetState{{Format: dev.SurfaceFormat()}},
-						})
-						if err != nil {
-							t.Errorf("CreatePipeline: %v", err)
+	app := core.AppRoot(func(cx *core.Scope) {
+		cx.SetShutdownMode(core.ShutdownOnExplicit)
+		cx.OpenWindow(core.WindowOptions{Title: "nsgo-close-gpu", Width: 200, Height: 200}, func(cx *core.Scope) core.Node {
+			select {
+			case supported <- cx.Env().SupportsGPU():
+			default:
+			}
+			if !cx.Env().SupportsGPU() {
+				return core.View{}
+			}
+			var pipe *gpu.Pipeline
+			view := gpu.View(cx, gpu.ViewProps{
+				Style:   core.Style{Width: driver.Pt(100), Height: driver.Pt(100)},
+				OnError: func(err gpu.Error) { t.Errorf("gpu.View: %v", err) },
+				OnReady: func(dev *gpu.Device) {
+					var err error
+					pipe, err = dev.CreatePipeline(cx, gpu.PipelineDesc{
+						Vertex:    gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+						Fragment:  gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+						Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList},
+						Targets:   []gpu.ColorTargetState{{Format: dev.SurfaceFormat()}},
+					})
+					if err != nil {
+						t.Errorf("CreatePipeline: %v", err)
+					}
+				},
+				OnFrame: func(frame *gpu.Frame) {
+					if pipe == nil {
+						return
+					}
+					pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
+					pass.SetPipeline(pipe)
+					pass.Draw(3, 0)
+					pass.End()
+					frame.Submit()
+					frame.Device().ReadSurface(func([]byte, error) {
+						select {
+						case drawn <- struct{}{}:
+						default:
 						}
-					},
-					OnFrame: func(frame *gpu.Frame) {
-						if pipe == nil {
-							return
-						}
-						pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
-						pass.SetPipeline(pipe)
-						pass.Draw(3, 0)
-						pass.End()
-						frame.Submit()
-						frame.Device().ReadSurface(func([]byte, error) {
-							select {
-							case drawn <- struct{}{}:
-							default:
-							}
-						})
-					},
-				})
-				return core.View{Children: []core.Node{core.View{Children: []core.Node{view}}}}
+					})
+				},
 			})
-		}
-		return core.View{}
-	}, Options{Title: title, Width: 200, Height: 200})
+			return core.View{Children: []core.Node{core.View{Children: []core.Node{view}}}}
+		})
+	})
+	w, closeWin := openTestWindow(t, app, Options{Title: "nsgo-app", Width: 120, Height: 80, Hidden: true})
 	defer closeWin()
 	if !<-supported {
 		t.Skip("OpenGL 3.3 / ES 3.0 unavailable in this Linux environment")
@@ -80,7 +82,7 @@ fn fs_main() -> @location(0) vec4<f32> {
 	select {
 	case <-drawn:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the second window's GPU view did not draw")
+		t.Fatal("the window's GPU view did not draw")
 	}
 
 	makeCurrent, live, dead := gtkGLAreaMakeCurrent, 0, 0
