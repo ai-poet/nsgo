@@ -19,15 +19,16 @@ jobs:
           go test -c -tags=nsgotest -o "$RUNNER_TEMP/new.test" ./internal/platform/macos
           cp .diag/old.txt internal/platform/macos/embedding_test.go
           go test -c -tags=nsgotest -o "$RUNNER_TEMP/old.test" ./internal/platform/macos
-      - name: Old and new in turn, idle and under load
+      - name: Old and new after every test that ran before it
         working-directory: internal/platform/macos
+        env:
+          PATTERN: '^(TestAccessibilityCurrent|TestAccessibilityFollowsChangedProps|TestAccessibilityLevel|TestAccessibilityOrientation|TestAHolderIsHitAsItsView|TestAHolderIsNoTabStop|TestAHolderKeepsThePerspective|TestAnEditorTakesItsOwnHits|TestAppIconNative|TestApplyQueuedDuringThumbDrag|TestApplyTakesBatchesANestedRunLoopQueued|TestAudioPlaysThroughTheSurface|TestBoundTransformAnimationUnclipsOversizedText|TestCameraPreviewRefusedShowsNothingAndFollowsDevices|TestCameraPreviewWithoutUsageDescriptionShowsNothing|TestCamerasListTheDefaultCamera|TestCameraWatchProbesOnceAndFollowsDevices|TestCanvasElementsHiddenWindowTree|TestCanvasNodeAccessibility|TestCanvasNodeScreenFrame|TestCanvasNodeWindowTreeAndCenterPressFallback|TestCanvasResolutionScale|TestCaptureOffscreenNoActivatePanel|TestChildWindowUsesItsOwnAppParent|TestClosingASurfaceReleasesItsDisplayLink|TestClosingASurfaceReleasesItsGhosts|TestCustomCursorRetinaRepsAndCache|TestDeviceIdentity|TestDiagonalCursors|TestDirectionMirrorsNativeControlsInLiveWindow|TestDiscardedAnimatedCanvasFullRedrawsOnReturn|TestDocumentRectFollowsRuns|TestDocumentSelectionAnnouncement|TestDownloadUsesTheNativeAppHost|TestEdgesRefreshWhenContentSizeChanges|TestEdgesShowOverContentScrolledUnder|TestEditableCombobox|TestEditableSpinButton|TestEmbeddedDirectionLeavesHostAlone|TestEmbeddedScrollMouseWheelPassthrough|TestEmbeddedScrollTrackpadPassthrough|TestEmbeddedViewCloseIsIdempotent|TestEnvironmentDoesNotProbeTheCameraPerCall|TestHiddenCanvasAnnouncesNothing|TestHorizontalScrollBarFrame|TestInputAccessibilityLabel|TestInputReportsCompositionSelectionAndClauses|TestInputReportsDroppedComposition|TestInvalidAccessibility|TestLargeTextClipsBackingStoreAndFollowsScroll|TestListAndTabPanelRoles|TestMacOSAccessibilityEnvironmentPreferences|TestMacOSRecoverableMountFaultIsolatesSingleWindow|TestMacOSWaitAppliedAndPresented|TestMaxRefreshRateReadsEveryMode|TestModalHidesWhatItCoversFromVoiceOver|TestNativeActiveDescendantAndControls|TestNativeClipboardFiles|TestNativeClipboardItems|TestNativeFormulaClipboardMIME|TestNativeSensitiveClipboard|TestOverlayPanelOversizedTextPastOwnerWindowStaysUnclipped|TestPackSRGBOpaque|TestPressesFollowAMovingClipPath|TestResolveControlAccentColor|TestScrollBarAccessibilityFrame|TestScrollBarValues|TestScrolledOutCanvasReleasesItsContentsAndDrawsAgain|TestSearchFieldAndStatus|TestSelectableTextCursorFollowsGlyphs|TestSpanCursorGoesAheadOfItsText|TestStartImagesRunsAfterStepMotions|TestSurfaceCommitLifecycle|TestTextContentLayerUsesRGBA8Format|TestTickDispatchesScrollImmediatelyWhileFrameHeld|TestTickHoldsFrameWhileBatchesWait|TestTransitionsRunBesideAnimatedValues|TestWindowDelegateRegisters|TestWindowExcludedFromScreenCapture|TestWindowsCascade|TestZoomableScrollKeepsOffscreenCanvasBackingStore)$'
         run: |
           set +e
-          round() { for v in old new; do "$RUNNER_TEMP/$v.test" -test.v -test.run '^TestEmbeddedScrollTrackpadPassthrough$' > out.txt 2>&1; c=$?; echo "RESULT $1 $v exit=$c"; [ $c = 0 ] || grep -E 'embedding_test|--- FAIL' out.txt; done; }
-          for i in 1 2 3; do round idle; done
-          for load in 4 16 48; do
-            pids=(); for _ in $(seq $(( $(sysctl -n hw.ncpu) * load ))); do yes > /dev/null & pids+=($!); done
-            for i in $(seq 8); do round "load$load"; done
-            kill "${pids[@]}"; wait 2>/dev/null
-          done
+          for i in $(seq 12); do for v in old new; do
+            "$RUNNER_TEMP/$v.test" -test.v -test.run "$PATTERN" > out.txt 2>&1
+            grep -q -- '--- PASS: TestEmbeddedScrollTrackpadPassthrough' out.txt && r=pass || r=FAIL
+            echo "RESULT $i $v $r ran=$(grep -c '^=== RUN   Test[A-Za-z0-9]*$' out.txt)"
+            if [ $r = FAIL ] || [ "$i$v" = 1old ]; then grep -E 'DIAG|embedding_test|EmbeddedScrollTrackpad|^panic|^fatal' out.txt | head -90; fi
+          done; done
           exit 0

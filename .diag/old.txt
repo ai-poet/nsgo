@@ -284,7 +284,9 @@ func (f *embeddedScrollFixture) dispatchTrackpadGesture(x, y float64, deltas [][
 	const cgMayBegin, cgBegan, cgChanged, cgEnded = 128, 1, 2, 4
 	const cgMomBegan, cgMomContinue, cgMomEnd = 1, 2, 3
 	app := objc.ID(apple.Class("NSApplication")).Send(sel("sharedApplication"))
+	posted, got, began := 0, 0, time.Now()
 	add := func(dx, dy int32, phase, mom int64) {
+		posted++
 		ev := f.makeScrollEvent(x, y, dx, dy, true, phase, mom)
 		app.Send(sel("postEvent:atStart:"), ev, false)
 	}
@@ -316,11 +318,15 @@ func (f *embeddedScrollFixture) dispatchTrackpadGesture(x, y float64, deltas [][
 		}
 		const typeScrollWheel = 22
 		if objc.Send[uint](ev, sel("type")) == typeScrollWheel {
+			got++
+			println("DIAG ev", objc.Send[uint](ev, sel("phase")), objc.Send[uint](ev, sel("momentumPhase")), int(objc.Send[float64](ev, sel("scrollingDeltaY"))), int(f.hostY()))
 			f.deliverScroll(x, y, ev)
 		} else {
+			println("DIAG other type", objc.Send[uint](ev, sel("type")))
 			app.Send(sel("sendEvent:"), ev)
 		}
 	}
+	println("DIAG drained posted", posted, "got", got, "us", time.Since(began).Microseconds(), "host", int(f.hostY()))
 	// Let AppKit's NSScrollView flush any display-synced scroll updates.
 	until := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.05)
 	objc.ID(apple.Class("NSRunLoop")).Send(sel("mainRunLoop")).Send(sel("runUntilDate:"), until)
