@@ -91,6 +91,7 @@ func TestEmbeddedViewCloseIsIdempotent(t *testing.T) {
 
 // embeddedScrollFixture mounts an embedded NSGo view inside a real AppKit NSScrollView in an NSWindow, with a plain region, a scrollable vertical Scroll, a scrollable horizontal Scroll and a non-overflowing Scroll.
 type embeddedScrollFixture struct {
+	t          *testing.T
 	window     objc.ID
 	hostScroll objc.ID
 	hostClip   objc.ID
@@ -127,7 +128,7 @@ func newEmbeddedScrollFixture(t *testing.T) *embeddedScrollFixture {
 	onMain(func() {
 		loadAppKit()
 		loadTestScrollCG()
-		f = &embeddedScrollFixture{}
+		f = &embeddedScrollFixture{t: t}
 		const titled, backingBuffered = 1, 2
 		f.window = objc.ID(apple.Class("NSWindow")).Send(selAlloc).Send(
 			sel("initWithContentRect:styleMask:backing:defer:"),
@@ -306,24 +307,52 @@ func (f *embeddedScrollFixture) dispatchTrackpadGesture(x, y float64, deltas [][
 	if len(momentum) > 0 {
 		add(0, 0, 0, cgMomEnd)
 	}
+	// An event of the test's own ends the gesture. An empty queue does not: on a busy machine it can be empty before the events posted to it arrive, which then reached the next gesture.
+	const applicationDefined, gestureEnd = 15, 0x67657374
+	app.Send(sel("postEvent:atStart:"), objc.ID(apple.Class("NSEvent")).Send(
+		sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
+		uint(applicationDefined), apple.CGPoint{}, uint(0), float64(0), 0, objc.ID(0), int16(0), gestureEnd, 0), false)
 	const anyEventMask = ^uint64(0)
 	const modeDefault = "kCFRunLoopDefaultMode"
-	distantPast := objc.ID(apple.Class("NSDate")).Send(sel("distantPast"))
+	limit := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 5.0)
 	for {
-		ev := app.Send(sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), anyEventMask, distantPast, apple.NSString(modeDefault), true)
+		ev := app.Send(sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), anyEventMask, limit, apple.NSString(modeDefault), true)
 		if ev == 0 {
-			break
+			f.t.Error("the gesture's events did not arrive within 5 seconds")
+			return
 		}
 		const typeScrollWheel = 22
-		if objc.Send[uint](ev, sel("type")) == typeScrollWheel {
+		kind := objc.Send[uint](ev, sel("type"))
+		if kind == applicationDefined && objc.Send[int](ev, sel("data1")) == gestureEnd {
+			break
+		}
+		if kind == typeScrollWheel {
 			f.deliverScroll(x, y, ev)
 		} else {
 			app.Send(sel("sendEvent:"), ev)
 		}
 	}
 	// Let AppKit's NSScrollView flush any display-synced scroll updates.
-	until := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.05)
+	runMainLoop(0.05)
+}
+
+// runMainLoop runs the main run loop for the given seconds.
+func runMainLoop(seconds float64) {
+	until := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), seconds)
 	objc.ID(apple.Class("NSRunLoop")).Send(sel("mainRunLoop")).Send(sel("runUntilDate:"), until)
+}
+
+// waitHostMoved waits up to 5 seconds for a gesture to move the host from y and for the host to come to rest: NSScrollView shows a gesture's scroll at the display's next refresh, which a busy machine can delay past the wait in dispatchTrackpadGesture. The caller checks where the host is.
+func (f *embeddedScrollFixture) waitHostMoved(y float64) {
+	last := f.hostY()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		runMainLoop(0.05)
+		now := f.hostY()
+		if now != y && now == last {
+			return
+		}
+		last = now
+	}
 }
 
 // TestEmbeddedScrollMouseWheelPassthrough verifies that mouse wheel events an embedded macOS view cannot consume pass up to an enclosing AppKit NSScrollView, while events an inner scroll view can take stay inside the embedded view.
@@ -430,11 +459,13 @@ func TestEmbeddedScrollTrackpadPassthrough(t *testing.T) {
 		onMain(func() {
 			f.setHostY(100)
 			f.dispatchTrackpadGesture(150, 50, [][2]int32{{0, -25}, {0, -25}}, nil, true)
+			f.waitHostMoved(100)
 			if got := f.hostY(); got <= 100 {
 				t.Fatalf("host NSScrollView did not scroll during trackpad gesture (with mayBegin): y=%v, want > 100", got)
 			}
 			f.setHostY(100)
 			f.dispatchTrackpadGesture(150, 50, [][2]int32{{0, -25}, {0, -25}}, nil, false)
+			f.waitHostMoved(100)
 			if got := f.hostY(); got <= 100 {
 				t.Fatalf("host NSScrollView did not scroll during trackpad gesture: y=%v, want > 100", got)
 			}
@@ -463,6 +494,7 @@ func TestEmbeddedScrollTrackpadPassthrough(t *testing.T) {
 			f.vScroll.scrollTo(driver.Point{Y: 0}, false)
 			f.vScroll.sc.resampled.Reset()
 			f.dispatchTrackpadGesture(150, 175, [][2]int32{{0, 25}, {0, 25}}, [][2]int32{{0, 15}}, true)
+			f.waitHostMoved(200)
 			f.vScroll.showGoal()
 			if got := f.vScroll.pos(); got != 0 {
 				t.Fatalf("inner scroll view rubber-banded instead of passing to host: pos=%v, want 0", got)
@@ -480,6 +512,7 @@ func TestEmbeddedScrollTrackpadPassthrough(t *testing.T) {
 			f.fitScroll.sc.resampled.Reset()
 			// Point (150, 420) is inside fitscroll (y=370..500 in embedded view).
 			f.dispatchTrackpadGesture(150, 420, [][2]int32{{0, -30}, {0, -30}}, nil, false)
+			f.waitHostMoved(300)
 			f.fitScroll.showGoal()
 			if got := f.fitScroll.pos(); got != 0 {
 				t.Fatalf("non-overflowing scroll moved: pos=%v, want 0", got)
@@ -496,6 +529,7 @@ func TestEmbeddedScrollTrackpadPassthrough(t *testing.T) {
 			f.hScroll.scrollTo(driver.Point{X: 100}, false)
 			f.hScroll.sc.resampled.Reset()
 			f.dispatchTrackpadGesture(150, 310, [][2]int32{{0, -30}, {0, -20}}, nil, false)
+			f.waitHostMoved(200)
 			f.hScroll.showGoal()
 			if got := f.hScroll.pos(); got != 100 {
 				t.Fatalf("horizontal inner scroll moved on vertical trackpad gesture: pos=%v, want 100", got)
@@ -513,9 +547,13 @@ func TestEmbeddedScrollTrackpadPassthrough(t *testing.T) {
 			f.vScroll.sc.resampled.Reset()
 			// Begin upward (host scrolls up), then reverse downward in the same gesture: inner scroll must stay locked out until the gesture ends.
 			f.dispatchTrackpadGesture(150, 175, [][2]int32{{0, 30}, {0, -20}}, nil, false)
+			f.waitHostMoved(200)
 			f.vScroll.showGoal()
 			if got := f.vScroll.pos(); got != 0 {
 				t.Fatalf("inner scroll hijacked host gesture on direction reversal: pos=%v, want 0", got)
+			}
+			if got := f.hostY(); got >= 200 {
+				t.Fatalf("host NSScrollView did not take the gesture that reversed: y=%v, want < 200", got)
 			}
 		})
 	})
