@@ -2,7 +2,7 @@ name: Release
 
 # Tags and publishes a release, only once every check has passed. A maintainer decides the version: `go run ./tools/changelog release X.Y.Z` turns CHANGELOG.md's `## [Unreleased]` and changelog.d's fragments into `## [X.Y.Z] - YYYY-MM-DD` above a fresh `## [Unreleased]`, grouped for the notes with breaking changes first; they write its highlights, merge that to main, then run this workflow on main with that version (`gh workflow run release.yml -f version=X.Y.Z`).
 #
-# The run refuses a malformed version, a ref other than main, a commit that is no longer main's tip, a tag that already exists and a version the Go module proxy already serves. It then refuses fragments left uncollected, a missing changelog section and an Android runtime not built from its Java, and runs every job of test.yml, those pull requests and docs-only changes skip included. Beside the tests it builds the prebuilt nsgo binaries from the tested commit (release-assets.yml): an archive per platform and checksums.txt. Only after all of that passes does it create the annotated tag vX.Y.Z on the tested commit, publish the section as the release's notes with those archives attached (a prerelease for a version with a suffix such as -rc.1) and ask the proxy for the version so pkg.go.dev lists it. A tag created with GITHUB_TOKEN starts no workflow, so this same run publishes it.
+# The run refuses a malformed version, a ref other than main or the version's own branch release/X.Y.Z, which holds a release still while main moves on, a commit that is no longer that branch's tip, a tag that already exists and a version the Go module proxy already serves. It then refuses fragments left uncollected, a missing changelog section and an Android runtime not built from its Java, and runs every job of test.yml, those pull requests and docs-only changes skip included. Beside the tests it builds the prebuilt nsgo binaries from the tested commit (release-assets.yml): an archive per platform and checksums.txt. Only after all of that passes does it create the annotated tag vX.Y.Z on the tested commit, publish the section as the release's notes with those archives attached (a prerelease for a version with a suffix such as -rc.1) and ask the proxy for the version so pkg.go.dev lists it. A tag created with GITHUB_TOKEN starts no workflow, so this same run publishes it.
 #
 # Pushing a tag vX.Y.Z on main still runs the same checks and publishes, for compatibility, but the version is public from the push on: the proxy may cache it before any check runs, and a failure then burns the version for good, as happened to v0.3.1 and v0.3.2 (#2380).
 
@@ -60,14 +60,14 @@ jobs:
               echo "::error::'$version' is not a version: give X.Y.Z or X.Y.Z-suffix, without the v."
               exit 1
             fi
-            if [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "::error::The release runs on main, not $GITHUB_REF. Run it with --ref main."
+            if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != "refs/heads/release/$version" ]; then
+              echo "::error::The release runs on main or release/$version, not $GITHUB_REF. Run it with --ref main."
               exit 1
             fi
             # The commit tested is the one tagged, so it must be what main holds now, not a commit main has moved past since the run was queued.
-            tip=$(git rev-parse origin/main)
+            tip=$(git rev-parse "origin/$GITHUB_REF_NAME")
             if [ "$GITHUB_SHA" != "$tip" ]; then
-              echo "::error::The run is on $GITHUB_SHA, but main's tip is now $tip. Run the release again."
+              echo "::error::The run is on $GITHUB_SHA, but $GITHUB_REF_NAME's tip is now $tip. Run the release again."
               exit 1
             fi
             if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
@@ -275,11 +275,11 @@ jobs:
         run: |
           set -euo pipefail
           # The tests took long enough for main to move on, which is fine, but the tested commit must still be on it.
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$GITHUB_REF_NAME" --jq .status)
           case "$status" in
             ahead | identical) ;;
             *)
-              echo "::error::$GITHUB_SHA is no longer on main ($status). Run the release again."
+              echo "::error::$GITHUB_SHA is no longer on $GITHUB_REF_NAME ($status). Run the release again."
               exit 1 ;;
           esac
           # Asked again, as the notes job did, in case the version was taken while the tests ran.
