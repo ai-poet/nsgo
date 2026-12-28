@@ -3,6 +3,7 @@
 package android
 
 import (
+	"strconv"
 	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -174,14 +175,21 @@ func writeWebCommand(w *writer, it *driver.MountItem) {
 		}
 		w.str(decision.ID)
 		w.str(decision.Path)
+	} else if it.WebCommand == driver.WebSnapshotPage {
+		// Only a runtime that sets capWebSnapshot reads the request and its flags after the value. The value is the width asked for, which a runtime built before it ignores, answering with the page's own.
+		opts, _ := it.Data().(*driver.WebSnapshot)
+		if opts == nil {
+			opts = &driver.WebSnapshot{}
+		}
+		width := ""
+		if opts.Width > 0 {
+			width = strconv.FormatFloat(float64(opts.Width), 'f', -1, 64)
+		}
+		w.str(width)
+		w.u32(it.Count)
+		w.flags(opts.FullPage)
 	} else {
 		w.str(it.Value)
-	}
-	if it.WebCommand == driver.WebSnapshotPage {
-		// The request and its flags follow the value, which only a runtime that sets capWebSnapshot reads.
-		opts, _ := it.Data().(*driver.WebSnapshot)
-		w.u32(it.Count)
-		w.flags(opts != nil && opts.FullPage)
 	}
 }
 

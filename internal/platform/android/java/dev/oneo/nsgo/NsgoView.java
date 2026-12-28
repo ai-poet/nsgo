@@ -6489,7 +6489,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                     if (web == null) {
                         captureReply(count, null, "android: the view shows no web page");
                     } else {
-                        web.snapshot(full, (png, error) -> captureReply(count, png, error));
+                        web.snapshot(full, value.isEmpty() ? 0 : Float.parseFloat(value), (png, error) -> captureReply(count, png, error));
                     }
                 } else if (command == Protocol.WEB_DECIDE_DOWNLOAD) {
                     n.web.decideDownload(value, Protocol.readString(in));

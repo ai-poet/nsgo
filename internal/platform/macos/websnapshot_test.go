@@ -28,6 +28,7 @@ func TestWebSnapshotRendersThePage(t *testing.T) {
 	const page = `<!doctype html><body style="margin:0"><div style="height:2000px;background:#f00"></div><div style="height:2000px;background:#00f"></div></body>`
 	type shot struct {
 		name string
+		opts core.WebSnapshot
 		img  image.Image
 		err  error
 	}
@@ -40,10 +41,10 @@ func TestWebSnapshotRendersThePage(t *testing.T) {
 				return
 			}
 			pending := 0
-			take := func(name string, ref *core.Ref, full bool) {
+			take := func(name string, ref *core.Ref, opts core.WebSnapshot) {
 				pending++
-				ref.Snapshot(core.WebSnapshot{FullPage: full}, func(data []byte, err error) {
-					s := shot{name: name, err: err}
+				ref.Snapshot(opts, func(data []byte, err error) {
+					s := shot{name: name, opts: opts, err: err}
 					if err == nil {
 						s.img, s.err = png.Decode(bytes.NewReader(data))
 					}
@@ -53,9 +54,12 @@ func TestWebSnapshotRendersThePage(t *testing.T) {
 					}
 				})
 			}
-			take("inside, viewport", &inside, false)
-			take("inside, full page", &inside, true)
-			take("outside, full page", &outside, true)
+			take("inside, viewport", &inside, core.WebSnapshot{})
+			take("inside, full page", &inside, core.WebSnapshot{FullPage: true})
+			take("outside, full page", &outside, core.WebSnapshot{FullPage: true})
+			take("inside, small viewport", &inside, core.WebSnapshot{Width: 80})
+			take("inside, small full page", &inside, core.WebSnapshot{FullPage: true, Width: 80})
+			take("inside, width beyond the page's", &inside, core.WebSnapshot{Width: 900})
 		}
 		size := core.Style{Width: core.Pt(200), Height: core.Pt(150)}
 		far := size
@@ -68,8 +72,8 @@ func TestWebSnapshotRendersThePage(t *testing.T) {
 	watchdog := time.AfterFunc(30*time.Second, func() { panic("the web views did not answer their snapshots") })
 	defer watchdog.Stop()
 	onMain(func() { Run(app, Options{Title: "Web snapshot", Width: 400, Height: 300}) })
-	if len(shots) != 3 {
-		t.Fatalf("%d snapshots answered, want 3", len(shots))
+	if len(shots) != 6 {
+		t.Fatalf("%d snapshots answered, want 6", len(shots))
 	}
 	// The viewport shot is the view's whole width, so it gives the backing scale. A full-page shot is the document's width, which is narrower by the vertical scroll bar when the system shows legacy scroll bars, as it does on a Mac without a trackpad.
 	scale := 0.0
@@ -87,15 +91,21 @@ func TestWebSnapshotRendersThePage(t *testing.T) {
 			continue
 		}
 		b := s.img.Bounds()
-		wantHeight := 150 * scale
-		if s.name != "inside, viewport" {
-			wantHeight = 4000 * scale
-			if w := float64(b.Dx()); w > 200*scale+2 || w < 180*scale-2 {
-				t.Errorf("%s: %dx%d pixels, want a width between %g and %g", s.name, b.Dx(), b.Dy(), 180*scale, 200*scale)
-			}
+		// In points: the page is 180 to 200 wide, so shrinking it to 80 leaves 1600 to 1778 of its 4000.
+		width, height := [2]float64{200, 200}, [2]float64{150, 150}
+		switch {
+		case s.opts.FullPage && s.opts.Width == 80:
+			width, height = [2]float64{80, 80}, [2]float64{1600, 1778}
+		case s.opts.FullPage:
+			width, height = [2]float64{180, 200}, [2]float64{4000, 4000}
+		case s.opts.Width == 80:
+			width, height = [2]float64{80, 80}, [2]float64{60, 60}
 		}
-		if diff := float64(b.Dy()) - wantHeight; diff < -2 || diff > 2 {
-			t.Errorf("%s: %dx%d pixels, want a height of %g", s.name, b.Dx(), b.Dy(), wantHeight)
+		within := func(pixels int, want [2]float64) bool {
+			return float64(pixels) >= want[0]*scale-2 && float64(pixels) <= want[1]*scale+2
+		}
+		if !within(b.Dx(), width) || !within(b.Dy(), height) {
+			t.Errorf("%s: %dx%d pixels at scale %g, want %v by %v points", s.name, b.Dx(), b.Dy(), scale, width, height)
 		}
 		at := func(y int) string {
 			r, g, bl, _ := s.img.At(b.Dx()/2, y).RGBA()
@@ -104,7 +114,7 @@ func TestWebSnapshotRendersThePage(t *testing.T) {
 		if top := at(1); top != "ff0000" {
 			t.Errorf("%s: the top is #%s, want #ff0000", s.name, top)
 		}
-		if s.name != "inside, viewport" {
+		if s.opts.FullPage {
 			if bottom := at(b.Dy() - 2); bottom != "0000ff" {
 				t.Errorf("%s: the bottom is #%s, want #0000ff", s.name, bottom)
 			}

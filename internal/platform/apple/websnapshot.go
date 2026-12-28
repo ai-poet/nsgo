@@ -33,7 +33,7 @@ func loadPDF() {
 	})
 }
 
-// Snapshot renders the page to a PNG and calls done on the main thread, or on a worker once it has the pixels: its viewport through takeSnapshotWithConfiguration, or its whole document through createPDFWithConfiguration, a single page as tall as the document, drawn at scale pixels a point. WebKit renders the page in its own process, so neither needs the view on screen. Call it on the main thread.
+// Snapshot renders the page to a PNG and calls done on the main thread, or on a worker once it has the pixels: its viewport through takeSnapshotWithConfiguration, or its whole document through createPDFWithConfiguration, a single page as tall as the document, drawn at scale pixels a point, either as wide as opts.Width asks. WebKit renders the page in its own process, so neither needs the view on screen. Call it on the main thread.
 func (w *Web) Snapshot(opts driver.WebSnapshot, scale float64, done func([]byte, error)) {
 	if w.web == 0 {
 		done(nil, errors.New("apple: the web view has no page"))
@@ -43,7 +43,7 @@ func (w *Web) Snapshot(opts driver.WebSnapshot, scale float64, done func([]byte,
 		scale = 1
 	}
 	if opts.FullPage {
-		w.snapshotDocument(scale, done)
+		w.snapshotDocument(opts, scale, done)
 		return
 	}
 	answer := objcblock.New(func(_ objc.Block, image, failure objc.ID) {
@@ -75,10 +75,16 @@ func (w *Web) Snapshot(opts driver.WebSnapshot, scale float64, done func([]byte,
 		}()
 	})
 	defer answer.Release()
-	w.web.Send(sel("takeSnapshotWithConfiguration:completionHandler:"), objc.ID(0), answer)
+	var config objc.ID
+	if driver.WebSnapshotShrink(opts, objc.Send[CGRect](w.web, sel("bounds")).Size.Width) < 1 {
+		config = objc.ID(Class("WKSnapshotConfiguration")).Send(sel("new"))
+		defer config.Send(sel("release"))
+		config.Send(sel("setSnapshotWidth:"), objc.ID(Class("NSNumber")).Send(sel("numberWithDouble:"), float64(opts.Width)))
+	}
+	w.web.Send(sel("takeSnapshotWithConfiguration:completionHandler:"), config, answer)
 }
 
-func (w *Web) snapshotDocument(scale float64, done func([]byte, error)) {
+func (w *Web) snapshotDocument(opts driver.WebSnapshot, scale float64, done func([]byte, error)) {
 	answer := objcblock.New(func(_ objc.Block, pdf, failure objc.ID) {
 		if pdf == 0 {
 			done(nil, snapshotError(failure))
@@ -91,7 +97,7 @@ func (w *Web) snapshotDocument(scale float64, done func([]byte, error)) {
 				err     error
 			)
 			WithPool(func() {
-				pngData, err = rasterizePDF(data, scale)
+				pngData, err = rasterizePDF(data, opts, scale)
 			})
 			done(pngData, err)
 		}()
@@ -107,8 +113,8 @@ func snapshotError(failure objc.ID) error {
 	return errors.New("apple: " + GoString(failure.Send(sel("localizedDescription"))))
 }
 
-// rasterizePDF draws the first page of pdf at scale pixels a point and encodes it as a PNG.
-func rasterizePDF(pdf []byte, scale float64) ([]byte, error) {
+// rasterizePDF draws the first page of pdf at scale pixels a point, shrunk to opts.Width, and encodes it as a PNG.
+func rasterizePDF(pdf []byte, opts driver.WebSnapshot, scale float64) ([]byte, error) {
 	if len(pdf) == 0 {
 		return nil, errors.New("apple: the web view rendered no page")
 	}
@@ -128,6 +134,7 @@ func rasterizePDF(pdf []byte, scale float64) ([]byte, error) {
 	}
 	const mediaBox = 0 // kCGPDFMediaBox
 	box := cgPDFPageGetBoxRect(page, mediaBox)
+	scale *= driver.WebSnapshotShrink(opts, box.Size.Width)
 	width, height := int(math.Ceil(box.Size.Width*scale)), int(math.Ceil(box.Size.Height*scale))
 	if width <= 0 || height <= 0 {
 		return nil, errors.New("apple: the web view's page has no size")

@@ -1224,7 +1224,7 @@ final class Protocol {
     static final int WEB_INJECT_JAVASCRIPT = 6;
     // WebSendInput (7) never reaches Android, which has no trusted input.
     static final int WEB_LOAD = 8;
-    /** Renders the page: the value, then the request's count and its flags (bit 0 the whole document), answered with CAPTURE_REPLY. Go sends it only to a runtime that sets CAP_WEB_SNAPSHOT. */
+    /** Renders the page: the picture's width in points as the value, "" for the page's own, then the request's count and its flags (bit 0 the whole document), answered with CAPTURE_REPLY. Go sends it only to a runtime that sets CAP_WEB_SNAPSHOT. */
     static final int WEB_SNAPSHOT = 9;
     /** Says where the download an EVENT_WEB_DOWNLOAD_START told of saves: its ID as the value, then the file's path, or "" to drop it. */
     static final int WEB_DECIDE_DOWNLOAD = 10;

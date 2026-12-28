@@ -87,7 +87,7 @@ A `WebView` captures as what covers its rectangle in the window: a view outside 
 
 ### Snapshotting a web view
 
-`Ref.Snapshot` has the web view render its page instead, through `ItemWebCommand` with `WebSnapshotPage` and a `WebSnapshot` in `Data`, answered as `ItemCapture` is (`CaptureResult`), and refused under `Access` or confinement as capture is. `FullPage` renders the whole document, else the viewport, both at the surface's pixel scale.
+`Ref.Snapshot` has the web view render its page instead, through `ItemWebCommand` with `WebSnapshotPage` and a `WebSnapshot` in `Data`, answered as `ItemCapture` is (`CaptureResult`), and refused under `Access` or confinement as capture is. `FullPage` renders the whole document, else the viewport, both at the surface's pixel scale. `Width` shrinks the picture to that many points across, for a small view of the page that is taken often: WebKit's `snapshotWidth` and the scale of the PDF's bitmap on Apple platforms, the clip's `scale` on Windows and the canvas's on Android, while Linux shrinks WebKit's pixels before it encodes them. An Android runtime built before it answers at the page's own size.
 
 | Target | Viewport | Whole document | A view outside the window or covered |
 | --- | --- | --- | --- |

@@ -90,7 +90,7 @@ atlas := core.ImageSource{
 
 `cx.Capture(&ref, done)` gives PNG bytes of a mounted view, or of the whole window with `nil`. It includes canvases, shaders and native views, on every platform but mini programs, HarmonyOS and watchOS. To share it, write it to a file in the cache folder and pass it to `core.ShareOptions.Files`.
 
-A web view's `Ref.Snapshot(core.WebSnapshot{FullPage: true}, done)` renders its whole page, even when it is off screen.
+A web view's `Ref.Snapshot(core.WebSnapshot{FullPage: true}, done)` renders its whole page, even when it is off screen. For a small, live picture of the page, `core.WebSnapshot{Width: 240}` gives one 240 points wide for a fraction of the work.
 
 ## Icons
 

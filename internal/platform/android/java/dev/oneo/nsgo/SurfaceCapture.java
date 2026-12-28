@@ -54,11 +54,13 @@ final class SurfaceCapture {
         }
     }
 
-    /** Draws view, scrolled as it is, into a bitmap of its size and encodes it away from the UI thread. */
-    static void drawScrolled(View view, BiConsumer<byte[], String> done) {
-        Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+    /** Draws view, scrolled as it is, into a bitmap of its size times shrink and encodes it away from the UI thread. */
+    static void drawScrolled(View view, float shrink, BiConsumer<byte[], String> done) {
+        int width = Math.max(Math.round(view.getWidth() * shrink), 1), height = Math.max(Math.round(view.getHeight() * shrink), 1);
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         try {
             Canvas canvas = new Canvas(bitmap);
+            canvas.scale(shrink, shrink);
             canvas.translate(-view.getScrollX(), -view.getScrollY());
             view.draw(canvas);
         } catch (RuntimeException error) {

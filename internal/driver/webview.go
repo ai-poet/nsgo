@@ -850,6 +850,16 @@ const (
 // WebSnapshot is what a WebSnapshot command renders: the page's whole document when FullPage is set, else its viewport, either at the surface's pixel scale.
 type WebSnapshot struct {
 	FullPage bool
+	// Width makes the picture this many points wide, its height in proportion, which costs less to render and encode than a full-size one for a small view of the page. 0 or less, or more than the page is wide, keeps the page's own size.
+	Width Points
+}
+
+// WebSnapshotShrink returns what opts.Width scales a picture of a page width points wide by, above 0 and at most 1.
+func WebSnapshotShrink(opts WebSnapshot, width float64) float64 {
+	if w := float64(opts.Width); w > 0 && w < width {
+		return w / width
+	}
+	return 1
 }
 
 // NoWebSnapshot is how a platform that cannot render a web view's page reports it.
