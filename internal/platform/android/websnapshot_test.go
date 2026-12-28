@@ -3,6 +3,7 @@
 package android
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -18,6 +19,7 @@ func TestWriteWebSnapshotCommand(t *testing.T) {
 		{driver.WebSnapshot{FullPage: true}, "", 1},
 		{driver.WebSnapshot{Width: 248.5}, "248.5", 0},
 		{driver.WebSnapshot{Width: -1}, "", 0},
+		{driver.WebSnapshot{Width: driver.Points(math.Inf(1))}, "", 0},
 	} {
 		snapshot := driver.MountItem{Kind: driver.ItemWebCommand, ID: 3, WebCommand: driver.WebSnapshotPage, Count: 9, Payload: &c.opts}
 		var w writer

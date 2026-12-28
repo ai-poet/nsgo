@@ -3,6 +3,7 @@
 package android
 
 import (
+	"math"
 	"strconv"
 	"sync/atomic"
 
@@ -182,8 +183,8 @@ func writeWebCommand(w *writer, it *driver.MountItem) {
 			opts = &driver.WebSnapshot{}
 		}
 		width := ""
-		if opts.Width > 0 {
-			width = strconv.FormatFloat(float64(opts.Width), 'f', -1, 64)
+		if points := float64(opts.Width); points > 0 && points <= math.MaxFloat32 {
+			width = strconv.FormatFloat(points, 'f', -1, 64)
 		}
 		w.str(width)
 		w.u32(it.Count)
