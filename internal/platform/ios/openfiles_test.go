@@ -372,17 +372,19 @@ func TestSystemDocumentOpenInRoutesToRegisteredApp(t *testing.T) {
 		})
 	}()
 	// The receiver's cold launch is the slow part, and its time follows the host's load, not this code: on a freshly booted 3-core hosted runner, whose load stays in the hundreds for its first half hour, RunningBoard took 52s, 70s and more than 100s to launch the receiver after lsd issued the open, and under a second once the load fell (#4765). Three minutes covers that; a handoff that never completes still fails here.
-	timer := time.NewTimer(3 * time.Minute)
+	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
 	for !gotSent || !returned {
 		select {
 		case appID := <-sent:
 			application = appID
+			t.Logf("DIAG didEndSending to %s", appID)
 			gotSent = true
 			sent = nil
 		case <-openDone:
 			returned = true
 			openDone = nil
+			t.Log("DIAG action returned")
 		case <-timer.C:
 			switch {
 			case !returned && !gotSent:

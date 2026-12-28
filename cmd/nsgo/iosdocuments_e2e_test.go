@@ -93,6 +93,29 @@ func TestIOSDocumentTypesEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for i := range 14 {
+		which := "warm"
+		if i == 0 {
+			which = "cold"
+		}
+		began := time.Now()
+		err := runTests(ctx, sender, testOptions{
+			target: "ios_simulator", device: udid, timeout: 90 * time.Second,
+			run: "^TestSystemDocumentOpenInRoutesToRegisteredApp$",
+			env: []string{"NSGO_IOS_DOCUMENT_CASE=" + which},
+		})
+		data, _ := os.ReadFile(report)
+		load, _ := exec.Command("sysctl", "-n", "vm.loadavg").Output()
+		t.Logf("DIAG send %d %s: err=%v took=%v load=%s events=%d\n%s", i, which, err, time.Since(began), load, strings.Count(string(data), "\n"), data)
+		if err != nil {
+			out, _ := exec.Command("xcrun", "simctl", "spawn", udid, "log", "show", "--style", "compact", "--info", "--last", "100s", "--predicate", `(eventMessage CONTAINS[c] "documents1385" OR eventMessage CONTAINS[c] "DocumentInteraction" OR eventMessage CONTAINS[c] "openResource" OR eventMessage CONTAINS[c] "nsgo1385") AND NOT eventMessage CONTAINS[c] "keyboardFocus"`).CombinedOutput()
+			lines := strings.Split(string(out), "\n")
+			for _, l := range lines[:min(len(lines), 220)] {
+				t.Log("SIMLOG " + l[:min(len(l), 330)])
+			}
+		}
+	}
+	return
 	pid := 0
 	for i, which := range []string{"cold", "warm"} {
 		send(which)
