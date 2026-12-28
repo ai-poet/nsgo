@@ -82,6 +82,7 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - Targets: Add `harmonyos.orientation`/`min_sdk` and `web.brotli_quality`, and draw zigzag decorations on more targets. (#5347, #5431, #6624, #6629, #6650 by @oneo-me, @houko)
 - nsgotest: Record haptics in `App.Haptics` and show the crashed thread of a simulator app that ends in a test. (#6741, #6753 by @houko, @oneo-me)
 - nsgotest: Add `App.SetPickError`, `NSGO_TEST_TIMEOUT_SCALE`, and `nsgo test -target web -server`. (#5464, #5635, #6760, #6893, #6926 by @houko, @oneo-me)
+- Report a page's element full screen on Android through `WebView.OnFullScreenChange`. (#5707 by @oneo-me)
 
 ### Changed
 
@@ -164,6 +165,10 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - nsgotest: Reach far views, pass over untouchable ones, end transitions between steps, and release finished subtests. (#5173, #5174, #6491, #6806, #6818, #6838, #6853, #6868 by @oneo-me, @houko)
 - CLI: Show panics of Examples and `TestMain` in `nsgo test`, and align its web key and composition steps. (#6568, #6676 by @houko, @oneo-me)
 - Apple: Fix macOS selection of transformed text, its scrolling while dragging, and multiline placeholders. (#6834, #6862, #6921 by @oneo-me)
+- Restore the per-app language the user chose in Android Settings when an app clears `SetLocale`. (#5667 by @oneo-me)
+- Leave a page's full screen on Android by Escape. (#5707 by @oneo-me)
+- End a page's full screen on Android as its view hides or its activity is recreated, without a crash. (#5707 by @oneo-me)
+- Keep the system bars an Android host set after a page's full screen ends. (#5707 by @oneo-me)
 
 ### Security
 
