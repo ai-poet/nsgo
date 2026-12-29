@@ -6,8 +6,10 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
 // Global shortcuts are Carbon's hot keys, which fire whichever app has
@@ -21,6 +23,7 @@ var carbon struct {
 	unregisterEventHotKey     func(ref uintptr) int32
 	getApplicationEventTarget func() uintptr
 	installEventHandler       func(target, handler uintptr, count uint32, types unsafe.Pointer, data uintptr, ref *uintptr) int32
+	copySymbolicHotKeys       func(list *objc.ID) int32
 	getEventParameter         func(event uintptr, name, typ uint32, actual uintptr, size uintptr, actualSize uintptr, data unsafe.Pointer) int32
 }
 
@@ -54,6 +57,7 @@ func loadCarbon() bool {
 	purego.RegisterLibFunc(&carbon.getApplicationEventTarget, lib, "GetApplicationEventTarget")
 	purego.RegisterLibFunc(&carbon.installEventHandler, lib, "InstallEventHandler")
 	purego.RegisterLibFunc(&carbon.getEventParameter, lib, "GetEventParameter")
+	purego.RegisterLibFunc(&carbon.copySymbolicHotKeys, lib, "CopySymbolicHotKeys")
 	handler := purego.NewCallback(func(next, event, data uintptr) uintptr {
 		var id [2]uint32 // EventHotKeyID: its signature and ID
 		carbon.getEventParameter(event, fourCC("----"), fourCC("hkid"), 0, unsafe.Sizeof(id), 0, unsafe.Pointer(&id))
@@ -83,10 +87,18 @@ func (s *surface) hotKeys(keys []driver.KeyBinding) {
 		return
 	}
 	signature := uint64(fourCC("nsgo"))
+	var system map[carbonStroke]bool
+	if len(keys) > 0 {
+		system = systemHotKeys()
+	}
 	for _, k := range keys {
 		code, mods, ok := carbonKey(k.Key)
 		if !ok {
 			s.hotKeyState(k.ID, driver.HotKeyUnsupported)
+			continue
+		}
+		if system[carbonStroke{code, mods}] {
+			s.hotKeyState(k.ID, driver.HotKeyTaken)
 			continue
 		}
 		var ref uintptr
@@ -123,6 +135,46 @@ const eventHotKeyExistsErr = -9878
 
 // Carbon's modifiers.
 const carbonCmd, carbonShift, carbonOption, carbonControl = 1 << 8, 1 << 9, 1 << 11, 1 << 12
+
+// carbonStroke is a virtual key code and its Carbon modifiers.
+type carbonStroke struct{ code, mods uint32 }
+
+// systemHotKeys are the shortcuts of macOS itself that are on, those System Settings lists under Keyboard Shortcuts, such as Spotlight's. Carbon registers their combinations for an app too, without a word that they belong to the system.
+func systemHotKeys() map[carbonStroke]bool {
+	var out map[carbonStroke]bool
+	withPool(func() {
+		var list objc.ID
+		if carbon.copySymbolicHotKeys(&list) != 0 || list == 0 {
+			return
+		}
+		defer list.Send(sel("release"))
+		out = symbolicHotKeys(list)
+	})
+	return out
+}
+
+// symbolicHotKeys reads a list of CopySymbolicHotKeys, whose entries are dictionaries.
+func symbolicHotKeys(list objc.ID) map[carbonStroke]bool {
+	code, mods, enabled := apple.NSString("kHISymbolicHotKeyCode"), apple.NSString("kHISymbolicHotKeyModifiers"), apple.NSString("kHISymbolicHotKeyEnabled")
+	number := func(entry, key objc.ID) (uint32, bool) {
+		v := entry.Send(sel("objectForKey:"), key)
+		return uint32(apple.Msg(v, sel("unsignedIntValue"))), v != 0
+	}
+	out := map[carbonStroke]bool{}
+	for i := range apple.Msg(list, sel("count")) {
+		entry := list.Send(sel("objectAtIndex:"), i)
+		on, _ := number(entry, enabled)
+		c, hasCode := number(entry, code)
+		m, _ := number(entry, mods)
+		// A shortcut without a key has the code 0xffff.
+		if on == 0 || !hasCode || c == 0xffff {
+			continue
+		}
+		// The function keys' entries say that the key is one, which a registration does not.
+		out[carbonStroke{c, m & (carbonCmd | carbonShift | carbonOption | carbonControl)}] = true
+	}
+	return out
+}
 
 // carbonKey returns a normalized key's virtual key code and Carbon
 // modifiers; mod is Command.

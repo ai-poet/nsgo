@@ -3,11 +3,15 @@
 package macos
 
 import (
+	"maps"
 	"testing"
+
+	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
 func TestLiteralPlusKeyEquivalentAndHotKey(t *testing.T) {
@@ -60,4 +64,62 @@ func hotKeyRegistrationAnswers(t *testing.T) {
 	if len(registered) != 0 {
 		t.Errorf("%d hot keys stay registered without shortcuts", len(registered))
 	}
+}
+
+// TestSystemHotKeys reads the shortcuts of macOS: those that are on are taken, whatever else their modifiers say, and one that is off or has no key is not.
+func TestSystemHotKeys(t *testing.T) { onMain(func() { readSystemHotKeys(t) }) }
+
+func readSystemHotKeys(t *testing.T) {
+	number := func(n int) objc.ID {
+		return objc.ID(objc.GetClass("NSNumber")).Send(sel("numberWithInt:"), n)
+	}
+	list := objc.ID(objc.GetClass("NSMutableArray")).Send(sel("array"))
+	for _, e := range []struct{ code, mods, on int }{{49, carbonCmd, 1}, {103, 1 << 17, 1}, {21, carbonCmd | carbonShift, 0}, {0xffff, 0, 1}} {
+		entry := objc.ID(objc.GetClass("NSMutableDictionary")).Send(sel("dictionary"))
+		entry.Send(sel("setObject:forKey:"), number(e.code), apple.NSString("kHISymbolicHotKeyCode"))
+		entry.Send(sel("setObject:forKey:"), number(e.mods), apple.NSString("kHISymbolicHotKeyModifiers"))
+		entry.Send(sel("setObject:forKey:"), number(e.on), apple.NSString("kHISymbolicHotKeyEnabled"))
+		list.Send(sel("addObject:"), entry)
+	}
+	if got, want := symbolicHotKeys(list), (map[carbonStroke]bool{{49, carbonCmd}: true, {103, 0}: true}); !maps.Equal(got, want) {
+		t.Errorf("system shortcuts %v, want %v", got, want)
+	}
+
+	// One of this Mac's own, whichever is on.
+	if !loadCarbon() {
+		t.Fatal("no Carbon")
+	}
+	names := map[uint32]string{}
+	for name, code := range virtualKeys {
+		names[uint32(code)] = name
+	}
+	for stroke := range systemHotKeys() {
+		if names[stroke.code] == "" {
+			continue
+		}
+		combo := names[stroke.code]
+		for _, m := range []struct {
+			bit  uint32
+			name string
+		}{{carbonShift, "shift"}, {carbonOption, "alt"}, {carbonControl, "ctrl"}, {carbonCmd, "mod"}} {
+			if stroke.mods&m.bit != 0 {
+				combo = m.name + "+" + combo
+			}
+		}
+		var answer driver.HotKeyState
+		eng := engine.Start(actionEngine{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{Event: func(_ uint32, e driver.Event) {
+			if e.Kind == driver.EventHotKeyState {
+				answer = driver.HotKeyState(e.Index)
+			}
+		}})
+		defer eng.Close()
+		s := &surface{engine: eng}
+		defer s.hotKeys(nil)
+		s.hotKeys([]driver.KeyBinding{{Key: combo, ID: 1}})
+		if answer != driver.HotKeyTaken || len(registered) != 0 {
+			t.Errorf("%s of the system answered %v with %d registered, want taken and none", combo, answer, len(registered))
+		}
+		return
+	}
+	t.Log("no shortcut of the system is on")
 }

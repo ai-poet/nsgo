@@ -152,7 +152,7 @@ app.Effect(func() {
 
 ## Global shortcuts
 
-`desktop.RegisterHotKey` binds a shortcut that works while any app is in front. `State` says whether the system took it, so a shortcut setting can ask for another:
+`desktop.RegisterHotKey` binds a shortcut that works while any app is in front. `State` says whether the system took it, so a shortcut setting can ask for another. On macOS a shortcut of the system that is on, such as Spotlight's, is taken too; a key that another app uses is reported there only when that app registered it exclusively:
 
 ```go
 shortcut := desktop.RegisterHotKey(cx, "alt+space", launcher.Toggle)
