@@ -17,6 +17,12 @@ type PointerHit struct {
 // the batch form to avoid walking the tree again for every registered target.
 // Native animations between commits are not sampled by this query.
 func HitTest(p Point, refs ...*Ref) []PointerHit {
+	if len(refs) == 1 {
+		if pos, ok := refs[0].HitTest(p); ok {
+			return []PointerHit{{Ref: refs[0], Position: pos}}
+		}
+		return nil
+	}
 	var tree *Tree
 	nodes := make(map[*node]*Ref, len(refs))
 	for _, r := range refs {
@@ -82,9 +88,13 @@ func (t *Tree) hitLeafAt(p Point) *node {
 // its descendants and returns p in its coordinates, using HitTest's committed
 // geometry and interaction boundaries.
 func (r *Ref) HitTest(p Point) (Point, bool) {
-	hits := HitTest(p, r)
-	if len(hits) == 0 {
+	if !r.placed() || !r.n.alive() || r.t.view == nil || !r.t.labelActive(r.n) {
 		return Point{}, false
 	}
-	return hits[0].Position, true
+	for n := r.t.hitLeaf(p); n != nil; n = n.nativeParent() {
+		if n == r.n {
+			return n.surfacePoint(p), true
+		}
+	}
+	return Point{}, false
 }

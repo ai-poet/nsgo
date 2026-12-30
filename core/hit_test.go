@@ -178,3 +178,28 @@ func TestDisabledAncestorSuppressesPressAndLongPress(t *testing.T) {
 		t.Fatalf("disabled ancestor: presses=%d longPresses=%d pressUps=%d, want 1/1/1", presses, longPresses, pressUps)
 	}
 }
+
+func BenchmarkRefHitTest(b *testing.B) {
+	target := new(Ref)
+	root := NewRoot(RootOptions{})
+	defer root.Dispose()
+	tree := NewTree(root, ApproxTextEngine{})
+	tree.SetViewPacing(false)
+	tree.Resize(Size{Width: 300, Height: 200}, Geometry{})
+	tree.Mount(func(cx *Scope) Node {
+		return View{Style: Style{Width: Pt(200), Height: Pt(200)}, Children: []Node{
+			View{Style: Style{Width: Pt(150), Height: Pt(150)}, Children: []Node{
+				View{Ref: target, Style: Style{Width: Pt(100), Height: Pt(100)}},
+			}},
+		}}
+	})
+	_ = tree.Commit()
+	at := Point{X: 25, Y: 25}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, ok := target.HitTest(at); !ok {
+			b.Fatal("expected hit")
+		}
+	}
+}
