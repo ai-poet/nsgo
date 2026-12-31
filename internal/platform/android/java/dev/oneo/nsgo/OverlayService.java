@@ -19,17 +19,47 @@ public final class OverlayService extends Service {
     private static final String CHANNEL = "nsgo.overlay";
     private static final int NOTIFICATION = 0x6e6f76;
 
-    /** The overlays that start it, which hear it end unasked. */
-    static Overlays owner;
-    /** Whether the overlays want it running: a start on its way as they stop it stops itself once in the foreground. */
-    static boolean wanted;
-    /** The service in the foreground, which the overlays stop; null before onStartCommand and after it stops. */
-    static OverlayService running;
-    /** Whether the overlays stopped this one, which then ends without telling them. */
+    /** Optional embedded-host notification controls. Set on the main thread. */
+    public static java.util.function.Consumer<Notification.Builder> customize;
+    private static Overlays owner;
+    private static OverlayService running;
+    private static final java.util.HashSet<Integer> pending = new java.util.HashSet<>();
+    private static int desired;
+    private int answered;
     private boolean asked;
+
+    static void request(Overlays source, int epoch) {
+        owner = source;
+        desired = epoch;
+        pending.add(epoch);
+    }
+
+    static void rejected(int epoch) {
+        pending.remove(epoch);
+        if (desired == epoch) release(owner);
+    }
+
+    static void release(Overlays source) {
+        if (source != owner) return;
+        desired = 0;
+        owner = null;
+        if (running != null) running.stopIfIdle();
+    }
+
+    private void stopIfIdle() {
+        if (desired == 0 && pending.isEmpty() && stopSelfResult(answered)) {
+            asked = true;
+            if (running == this) running = null;
+        }
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (startId <= answered) return START_NOT_STICKY;
+        answered = startId;
+        int epoch = intent == null ? 0 : intent.getIntExtra("epoch", 0);
+        running = this;
+        asked = false;
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
@@ -39,31 +69,20 @@ public final class OverlayService extends Service {
         } catch (RuntimeException e) {
             // ForegroundServiceStartNotAllowedException, or a permission the manifest lacks.
             Log.w(TAG, "the overlay's service cannot go into the foreground", e);
-            boolean ended = wanted;
-            stop();
-            if (ended && owner != null) owner.serviceEnded(true);
-            return START_NOT_STICKY;
+            if (epoch == desired && owner != null) owner.serviceEnded(true);
+        } finally {
+            pending.remove(epoch);
+            stopIfIdle();
         }
-        running = this;
-        // The last overlay closed before this start arrived: stopping the service before startForeground would have crashed the app.
-        if (!wanted) stop();
-        // The process does not come back for it: an overlay is not restored after the process dies.
         return START_NOT_STICKY;
-    }
-
-    /** Stops this service for the overlays, which hear nothing of its end. */
-    void stop() {
-        asked = true;
-        if (running == this) running = null;
-        stopSelf();
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (running == this) running = null;
-        // Stopped by the system or the user, the overlays it kept end.
-        if (!asked && wanted && owner != null) owner.serviceEnded(false);
+        if (running != this) return;
+        running = null;
+        if (!asked && owner != null && !pending.contains(desired)) owner.serviceEnded(false);
     }
 
     @Override
@@ -89,6 +108,7 @@ public final class OverlayService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         }
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        if (customize != null) customize.accept(b);
         return b.build();
     }
 }

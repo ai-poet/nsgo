@@ -273,6 +273,7 @@ type surface struct {
 	pendingScenes map[uint32]*overlay
 	// fence tracks each surface's active 64-bit attachment generation and detach boundary so stale events are dropped.
 	fence *surfaceFence
+	trace inputTrace
 	// Handshake state negotiated from msgEngineHandshake (or degraded v1).
 	handshakeMu         sync.Mutex
 	engineID            string
@@ -699,95 +700,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				s.invalidateTextSurface(0)
 			}
 		case msgEvent:
-			from, ev, data, gen := readEvent(&r, s.eventIDs.Load())
-			if !s.fence.permits(from, ev.ID, gen) {
-				break
-			}
-			if ev.Kind == driver.EventNative {
-				if ev.Text == driver.PictureInPictureEventName {
-					if vh := videos.Load(); vh != nil && vh.pipEvent != nil {
-						vh.pipEvent(s, from, ev.ID, ev.Text, data)
-					}
-					break
-				}
-				if nh := natives.Load(); nh != nil && nh.nativeEvent != nil {
-					nh.nativeEvent(s, from, ev.ID, ev.Text, data)
-				}
-				break
-			}
-			target := s.target(from)
-			if target == nil {
-				// An overlay that ended, or never attached.
-				break
-			}
-			if ev.Kind == driver.EventInputModality {
-				target.InputModality(ev.Count)
-				break
-			}
-			if ev.Kind == driver.EventTouch {
-				ev.Touches, ev.TouchGeometry = readTouchEvent(data)
-			}
-			switch ev.Kind {
-			case driver.EventOpenLinks:
-				ev.Data, ev.Text = []string{ev.Text}, ""
-			case driver.EventShared:
-				if items, ok := parseSharedItemsJSON(ev.Text); ok {
-					ev.Data = items
-				} else {
-					logging.Errorf("android share: %v", err)
-				}
-				ev.Text = ""
-			case driver.EventPaste:
-				ev.Data, ev.Text = readPaste(ev.Text, data), ""
-			case driver.EventClipboard:
-				readClipboard(&ev, data)
-			case driver.EventPick:
-				ev.Data, ev.Index = readPicked(data, ev.Index), 0
-			case driver.EventSpeak:
-				if fn, ok := andSpeaks.Get(); ok {
-					ev.Data, ev.Text, ev.Index = fn(ev, data), "", 0
-				} else {
-					ev.Data, ev.Text, ev.Index = &driver.SpeakEvent{Error: ev.Text, Stopped: ev.Index != 0}, "", 0
-				}
-			case driver.EventSpeech:
-				ev.Data, ev.Text, ev.Index, ev.Finished = readSpeech(ev, data), "", 0, false
-			case driver.EventAuthSession:
-				ev.Data, ev.Text, ev.Index = readAuthSession(ev, data), "", 0
-			case driver.EventFiles:
-				if s.pickedFolders(answerKey(from, ev.Count)) {
-					ev.Data = s.readFolders(data)
-				} else if strings.HasPrefix(data, "content://") {
-					ev.Data = data
-				} else {
-					ev.Data, ev.Index = readFiles(data, s.pickCacheDir(), ev.Index), 0
-				}
-				s.unstage(answerKey(from, ev.Count))
-			case driver.EventDownload:
-				if wh := webViews.Load(); wh != nil && wh.readDownload != nil {
-					if dl := wh.readDownload(data); dl != nil {
-						ev.Data = dl
-					}
-				}
-			case driver.EventMessage:
-				// WebNode takes only the top frame's, with the URL of its page.
-				ev.Origin, ev.URL, ev.MainFrame = driver.WebOrigin(data), data, true
-			}
-			if ev.Kind == driver.EventWheel {
-				decodeWheelEvent(&ev)
-			}
-			if ev.Kind == driver.EventPan {
-				// A pan's start and end carry its bound values as the size.
-				ev.Values, ev.Size = driver.Point{X: ev.Size.Width, Y: ev.Size.Height}, driver.Size{}
-			}
-			if ev.Kind == driver.EventScroll && s.awaitingFrame(from) {
-				// The runtime reports the offsets the app's commits set as
-				// it applies them: while the app waits for a frame, the
-				// report rides with it, where it cost a pass of its own
-				// every frame of an app scrolling in its frames.
-				target.DispatchBeforeFrame(ev)
-			} else {
-				target.Dispatch(ev)
-			}
+			s.dispatchWireEvent(&r)
 		case msgTextReply:
 			s.receiveText(&r)
 		case msgEnvironment:
@@ -2026,7 +1939,18 @@ func (s *surface) Mount(b *driver.MountBatch) {
 // MountCommit implements engine.SequencedMounter.
 func (s *surface) MountCommit(seq uint64, b *driver.MountBatch) {
 	b = s.openOverlays(b)
-	if err := s.mount(&s.main, b); err == nil && seq > 0 {
+	if err := s.mount(&s.main, b); err != nil {
+		for _, it := range b.Items {
+			if it.Kind == driver.ItemOpenSurface && it.Surface().Kind == driver.SurfaceOverlay {
+				s.omu.Lock()
+				o := s.overlays[it.Surface().ID]
+				s.omu.Unlock()
+				if o != nil {
+					s.endOverlay(o, driver.OverlayEndFailed)
+				}
+			}
+		}
+	} else if seq > 0 {
 		if eng := s.surfaceEngine(); eng != nil {
 			eng.MarkApplied(0, seq)
 		}
@@ -3538,5 +3462,105 @@ func (s *surface) showNotificationWithImage(surfaceID, count uint32, n driver.No
 	})
 	if err != nil {
 		s.dispatchTo(surfaceID, driver.Event{Kind: driver.EventNotification, Count: count, Finished: false})
+	}
+}
+
+func (s *surface) dispatchWireEvent(r *reader) {
+	from, ev, data, gen := readEvent(r, s.eventIDs.Load())
+	s.trace.add(from, "received", false)
+	if why := s.fence.rejection(from, ev.ID, gen); why != "" {
+		s.trace.add(from, why, true)
+		return
+	}
+	if ev.Kind == driver.EventNative {
+		if ev.Text == driver.PictureInPictureEventName {
+			if vh := videos.Load(); vh != nil && vh.pipEvent != nil {
+				vh.pipEvent(s, from, ev.ID, ev.Text, data)
+			}
+			return
+		}
+		if nh := natives.Load(); nh != nil && nh.nativeEvent != nil {
+			nh.nativeEvent(s, from, ev.ID, ev.Text, data)
+		}
+		return
+	}
+	target := s.target(from)
+	if target == nil {
+		s.trace.add(from, "missing", true)
+		return
+	}
+	if ev.Kind == driver.EventInputModality {
+		target.InputModality(ev.Count)
+		return
+	}
+	if ev.Kind == driver.EventTouch {
+		ev.Touches, ev.TouchGeometry = readTouchEvent(data)
+	}
+	switch ev.Kind {
+	case driver.EventOpenLinks:
+		ev.Data, ev.Text = []string{ev.Text}, ""
+	case driver.EventShared:
+		if items, ok := parseSharedItemsJSON(ev.Text); ok {
+			ev.Data = items
+		} else {
+			logging.Errorf("android share: invalid items")
+		}
+		ev.Text = ""
+	case driver.EventPaste:
+		ev.Data, ev.Text = readPaste(ev.Text, data), ""
+	case driver.EventClipboard:
+		readClipboard(&ev, data)
+	case driver.EventPick:
+		ev.Data, ev.Index = readPicked(data, ev.Index), 0
+	case driver.EventSpeak:
+		if fn, ok := andSpeaks.Get(); ok {
+			ev.Data, ev.Text, ev.Index = fn(ev, data), "", 0
+		} else {
+			ev.Data, ev.Text, ev.Index = &driver.SpeakEvent{Error: ev.Text, Stopped: ev.Index != 0}, "", 0
+		}
+	case driver.EventSpeech:
+		ev.Data, ev.Text, ev.Index, ev.Finished = readSpeech(ev, data), "", 0, false
+	case driver.EventAuthSession:
+		ev.Data, ev.Text, ev.Index = readAuthSession(ev, data), "", 0
+	case driver.EventFiles:
+		if s.pickedFolders(answerKey(from, ev.Count)) {
+			ev.Data = s.readFolders(data)
+		} else if strings.HasPrefix(data, "content://") {
+			ev.Data = data
+		} else {
+			ev.Data, ev.Index = readFiles(data, s.pickCacheDir(), ev.Index), 0
+		}
+		s.unstage(answerKey(from, ev.Count))
+	case driver.EventDownload:
+		if wh := webViews.Load(); wh != nil && wh.readDownload != nil {
+			if dl := wh.readDownload(data); dl != nil {
+				ev.Data = dl
+			}
+		}
+	case driver.EventMessage:
+		// WebNode takes only the top frame's, with the URL of its page.
+		ev.Origin, ev.URL, ev.MainFrame = driver.WebOrigin(data), data, true
+	}
+	if ev.Kind == driver.EventWheel {
+		decodeWheelEvent(&ev)
+	}
+	if ev.Kind == driver.EventPan {
+		// A pan's start and end carry its bound values as the size.
+		ev.Values, ev.Size = driver.Point{X: ev.Size.Width, Y: ev.Size.Height}, driver.Size{}
+	}
+	if ev.Kind == driver.EventPress || ev.Kind == driver.EventLongPress || ev.Kind == driver.EventPan {
+		if row := s.trace.current(from); row != nil {
+			ev.Data = row
+		}
+	}
+	s.trace.add(from, "dispatch", ev.Kind == driver.EventPress || ev.Kind == driver.EventLongPress || ev.Kind == driver.EventPan && ev.Phase != driver.GestureChanged)
+	if ev.Kind == driver.EventScroll && s.awaitingFrame(from) {
+		// The runtime reports the offsets the app's commits set as
+		// it applies them: while the app waits for a frame, the
+		// report rides with it, where it cost a pass of its own
+		// every frame of an app scrolling in its frames.
+		target.DispatchBeforeFrame(ev)
+	} else {
+		target.Dispatch(ev)
 	}
 }

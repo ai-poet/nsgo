@@ -27,6 +27,7 @@ type Env struct {
 	canFullScreen                                  *Signal[bool]
 	minimized                                      *Signal[bool]
 	windowFrame                                    *Signal[WindowFrame]
+	overlayHidden                                  *Signal[bool]
 	nativeWindow                                   *Signal[NativeHandle]
 	portalParent                                   *Signal[string]
 	keyboard                                       *Signal[Points]
@@ -171,6 +172,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		canFullScreen:             f(),
 		minimized:                 f(),
 		windowFrame:               NewSignal(cx, WindowFrame{}),
+		overlayHidden:             NewSignal(cx, false),
 		nativeWindow:              NewSignal(cx, NativeHandle{}),
 		portalParent:              NewSignal(cx, ""),
 		keyboard:                  NewSignal(cx, Points(0)),
@@ -357,6 +359,7 @@ func (e *Env) set(v Environment) {
 	e.canFullScreen.Set(v.CanFullScreen)
 	e.minimized.Set(v.Minimized)
 	e.windowFrame.Set(v.WindowFrame)
+	e.overlayHidden.Set(v.OverlayHidden)
 	e.nativeWindow.Set(v.NativeWindow)
 	e.portalParent.Set(v.PortalParent)
 	e.keyboard.Set(v.KeyboardHeight)
@@ -673,6 +676,9 @@ func (e *Env) CanFullScreen() bool { return e.canFullScreen.Get() }
 
 // Minimized reports whether the window is minimized: the core's part of desktop.Minimized, which apps use.
 func (e *Env) Minimized() bool { return e.minimized.Get() }
+
+// OverlayHidden reports a platform-confirmed Window.Hide on an Android overlay.
+func (e *Env) OverlayHidden() bool { return e.overlayHidden.Get() }
 
 // WindowFrame returns where the window is and how large: the core's part
 // of desktop.Frame, which apps use.

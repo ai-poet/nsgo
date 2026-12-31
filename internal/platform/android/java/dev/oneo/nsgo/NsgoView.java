@@ -806,6 +806,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
     @Override
     protected void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        if (primary != null) cancelOverlayTouch();
         updateGestureRects();
         // Text prepared before a change of density keeps its pixel size
         // until the engine prepares it again.
@@ -1770,6 +1771,8 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
      * Lets go of an overlay's view as its window closes, on the UI thread: its decoders and every node's web view, video and native component, as a closed tree deletes none of its views.
      */
     void releaseOverlay() {
+        cancelOverlayTouch();
+        unregisterBack();
         discovery.closeSurface(surface);
         removeCallbacks(hoverRefresh);
         hoverRefreshPending = false;
@@ -2310,7 +2313,14 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             d.writeFloat(safeRight / density);
             d.writeFloat(safeBottom / density);
             d.writeFloat(safeLeft / density);
-            d.writeFloat(keyboard / density);
+            float imePixels = keyboard;
+            if (primary != null && hasWindowFocus()) {
+                Rect visible = new Rect();
+                getWindowVisibleDisplayFrame(visible);
+                int gap = getResources().getDisplayMetrics().heightPixels - visible.bottom;
+                if (visible.height() > 0 && gap > 80 * density) imePixels = Math.max(imePixels, gap);
+            }
+            d.writeFloat(imePixels / density);
             d.writeFloat(hostFontScale > 0 ? hostFontScale : config.fontScale);
             d.writeFloat(density);
             // In the background while the window does not show, inactive
@@ -3511,6 +3521,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             throw new AssertionError(impossible);
         }
         write(Protocol.EVENT, bytes.toByteArray());
+        if (inputDebug && primary != null) {
+            sentEvents++;
+            if (kind == Protocol.EVENT_PRESS || kind == Protocol.EVENT_LONG_PRESS) traceWindow();
+        }
     }
 
     private void event(int kind, int id, long count, float x, float y, String text) {
@@ -3668,7 +3682,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
      */
     public boolean back() {
         if (!inputGate.allowInput()) return true;
-        if (!attached || engine == null || !engine.isAlive()) return false;
+        if ((!attached && primary == null) || engine == null || !engine.isAlive()) return false;
         event(Protocol.EVENT_BACK, 0, 0, 0, 0, "");
         return true;
     }
@@ -3677,10 +3691,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
     private void backTaken(boolean taken) {
         if (taken == backTaken) return;
         backTaken = taken;
-        if (Build.VERSION.SDK_INT < 33 || primary != null) return;
+        if (Build.VERSION.SDK_INT < 33) return;
         if (!taken) {
             unregisterBack();
-        } else if (backCallback == null && isAttachedToWindow() && attached) {
+        } else if (backCallback == null && isAttachedToWindow() && (attached || primary != null)) {
             registerBack();
         }
     }
@@ -3690,7 +3704,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         if (!backTaken) return;
         OnBackInvokedDispatcher dispatcher = findOnBackInvokedDispatcher();
         if (dispatcher == null) return;
-        OnBackInvokedCallback callback = Build.VERSION.SDK_INT >= 34 ? new BackGesture(this) : this::back;
+        OnBackInvokedCallback callback = Build.VERSION.SDK_INT >= 34 && primary == null ? new BackGesture(this) : this::back;
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
         backDispatcher = dispatcher;
         backCallback = callback;
@@ -4043,10 +4057,60 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
      * they see it; each later one moves the gestures first, so a pan that
      * activates stops the scroll views around it from taking the move.
      */
+    private static final long traceRun = android.os.SystemClock.elapsedRealtimeNanos();
+    private final boolean inputDebug = Log.isLoggable("NsgoOverlay", Log.DEBUG);
+    private int downCount, moveCount, upCount, cancelCount, candidateCount, sentEvents;
+    private boolean overlayCancelled;
+
+    void traceWindow() {
+        if (!inputDebug || primary == null) return;
+        WindowManager.LayoutParams p = (WindowManager.LayoutParams) getLayoutParams();
+        if (p == null) return;
+        Log.d("NsgoOverlay", "runId=" + traceRun + " surfaceId=" + surface + " epoch=" + surface
+                + " gestureSeq=" + downCount + " type=" + p.type + " flags=" + p.flags
+                + " visible=" + isVisibleInWindow() + " down/move/up/cancel=" + downCount + "/"
+                + moveCount + "/" + upCount + "/" + cancelCount + " candidates=" + candidateCount
+                + " events=" + sentEvents);
+    }
+
+    void traceBegin() {
+        if (!inputDebug || primary == null) return;
+        write(Protocol.SURFACE, java.nio.ByteBuffer.allocate(17).putInt(surface).put((byte) 126)
+                .putLong(traceRun).putInt(downCount).array());
+        traceWindow();
+    }
+
+    void cancelOverlayTouch() {
+        overlayCancelled = true;
+        long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+        gestures.track(cancel);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+        lastPressID = 0;
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (!inputGate.allowInput()) return true;
         boolean down = e.getActionMasked() == MotionEvent.ACTION_DOWN;
+        if (primary != null) {
+            if (down) {
+                if (gestures.drag.active()) cancelOverlayTouch();
+                overlayCancelled = false;
+                if (inputDebug) { downCount++; traceBegin(); }
+            } else if (overlayCancelled) return true;
+            else if (gestures.drag.active() && !gestures.drag.owns(e.getPointerCount(), e.getPointerId(0))) {
+                cancelOverlayTouch();
+                if (inputDebug) { cancelCount++; traceWindow(); }
+                return true;
+            }
+            if (inputDebug) {
+                if (e.getActionMasked() == MotionEvent.ACTION_MOVE) moveCount++;
+                if (e.getActionMasked() == MotionEvent.ACTION_UP) upCount++;
+                if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) cancelCount++;
+            }
+        }
         if (down) {
             modality(Protocol.MODALITY_POINTER);
             keyMatcher.reset();
@@ -4073,8 +4137,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         } else {
             handled = super.dispatchTouchEvent(e);
         }
+        if (inputDebug && primary != null && down) candidateCount = gestures.candidates();
         if (down) gestures.down(e);
         else gestures.afterDispatch(e);
+        if (inputDebug && primary != null && e.getActionMasked() != MotionEvent.ACTION_MOVE) traceWindow();
         // While a node listens, the surface keeps the fingers though no
         // view took the down: a responder that claims on a move, as a
         // toast's swipe, hears the moves only then.
@@ -4611,6 +4677,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         } catch (IOException e) {
             Log.e(TAG, "bad batch", e);
         }
+        if (primary != null && rootID != 0) primary.overlays.mounted(this);
         layoutCreate = layoutUpdate = layoutDelete = null;
         created.clear();
         for (int i = 0; i < batchActiveChanged.size(); i++) {
@@ -7182,6 +7249,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (primary != null && backTaken && e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) back();
+            return true;
+        }
         if (!inputGate.allowInput()) return true;
         if (gamepads != null && gamepads.onKeyEvent(e)) return true;
         mouse.keyEvent(e);
@@ -8144,6 +8215,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 return true;
             }
             lastPressID = 0;
+            if (primary != null && gestures.pan == n) {
+                gestures.drag.cancel();
+                gestures.panState = -1;
+            }
             pressed(n, Protocol.EVENT_LONG_PRESS, pressedIndex(v));
             pressDone(n);
             return true;
@@ -8169,7 +8244,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 pressed(n, Protocol.EVENT_PRESS_DOWN, 0);
             } else if (action == MotionEvent.ACTION_MOVE) {
                 int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-                if (Math.hypot(e.getX() - n.downX, e.getY() - n.downY) > slop) {
+                if (!(gestures.drag.active() && gestures.pan == n) && Math.hypot(e.getX() - n.downX, e.getY() - n.downY) > slop) {
                     stopLongPress(n);
                     // The system waits for its long click while the touch stays over the view, however far it
                     // moves: a drag a responder holds within it, as a selection handle's, is no long press of
@@ -8816,6 +8891,12 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         private int panPointer;
         private float downX, downY, panX, panY, panRawX, panRawY;
         private int panState;
+        private final OverlayDrag drag = new OverlayDrag();
+        private boolean panQueued;
+        private final Runnable flushPan = () -> {
+            panQueued = false;
+            if (drag.active() && pan != null && panState > 0) panEvent(Protocol.GESTURE_CHANGED);
+        };
         private boolean panTookPress;
 
         // PanScrollHandoff state: when pan.panScrollHandoff is set and the
@@ -8901,6 +8982,11 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             panPointer = e.getPointerId(0);
             downX = panRawX = e.getX(0);
             downY = panRawY = e.getY(0);
+            // Symmetric overlay drag handles only. Leave scroll handoffs and directional gestures alone.
+            if (primary != null && pan != null && !pan.panScrollHandoff && pinch == null && rotation == null
+                    && pan.activeX == pan.activeY && pan.activeX >= 8 && pan.activeX <= 14) {
+                drag.begin(panPointer, e.getRawX(), e.getRawY(), density, pan.activeX);
+            }
             panX = panY = 0;
             if (pan != null && pan.panScrollHandoff) {
                 Scrolling.VScroll s = findHandoffScroll(pan.view);
@@ -8945,6 +9031,38 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
         private void trackPan(MotionEvent e, int action) {
             if (pan == null || panState < 0) return;
+            if (drag.active()) {
+                boolean cancelled = action == MotionEvent.ACTION_CANCEL;
+                boolean end = action == MotionEvent.ACTION_UP || cancelled;
+                if (!cancelled && drag.update(e.getRawX(), e.getRawY())) {
+                    panRawX = e.getX();
+                    panRawY = e.getY();
+                    panX = drag.dx;
+                    panY = drag.dy;
+                    if (panState == 0) {
+                        panState = 1;
+                        claim(pan);
+                        pan.view.cancelLongPress();
+                        stopLongPress(pan);
+                        lastPressID = 0;
+                        panEvent(Protocol.GESTURE_BEGAN);
+                    } else if (!end && !panQueued) {
+                        panQueued = true;
+                        postOnAnimation(flushPan);
+                    }
+                }
+                if (end) {
+                    removeCallbacks(flushPan);
+                    panQueued = false;
+                    if (panState > 0) {
+                        handoffCancelSuper = true;
+                        panEvent(cancelled ? Protocol.GESTURE_CANCELLED : Protocol.GESTURE_ENDED);
+                    }
+                    drag.cancel();
+                    panState = -1;
+                }
+                return;
+            }
             int i = e.findPointerIndex(panPointer);
             boolean lifted = action == MotionEvent.ACTION_UP
                     || action == MotionEvent.ACTION_POINTER_UP && e.getPointerId(e.getActionIndex()) == panPointer;
@@ -9470,6 +9588,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
          */
         void lost(Node n, boolean active) {
             if (pan == n && (panState == 0 || active && panState > 0)) {
+                drag.cancel();
+                removeCallbacks(flushPan);
+                panQueued = false;
                 if (panState > 0) {
                     if (handoffScroll != null) {
                         panY = handoffConsuming ? Math.max((panRawY - handoffOriginY) / density, 0) : 0;

@@ -51,6 +51,8 @@ type Environment struct {
 	// takes them; zero without a window, and a position only where the
 	// platform knows one (Move).
 	WindowFrame WindowFrame
+	// OverlayHidden acknowledges an explicit hide after the transparent frame.
+	OverlayHidden bool
 	// NativeWindow is the surface's own window's handle on its platform (core.Window.NativeHandle); none for a surface in no window of its own, as an embedded view's, a tray icon's and the app's own surface where that is hidden or no window, but the handle of the main window the platform opens for a root view on Windows and Linux (their Options.PlatformMain), which is the app's own surface there.
 	NativeWindow NativeHandle
 	// PortalParent is the surface's own window's XDG desktop portal parent_window identifier (core.Window.PortalParent): "x11:<xid>" on X11, or "wayland:<handle>" on Wayland once the compositor has exported the mapped toplevel through xdg-foreign; "" elsewhere or for a surface in no window of its own.
@@ -522,7 +524,7 @@ func (e Environment) Equal(other Environment) bool {
 		e.FullScreen == other.FullScreen &&
 		e.CanFullScreen == other.CanFullScreen &&
 		e.Minimized == other.Minimized &&
-		e.WindowFrame == other.WindowFrame &&
+		e.WindowFrame == other.WindowFrame && e.OverlayHidden == other.OverlayHidden &&
 		e.NativeWindow == other.NativeWindow &&
 		e.PortalParent == other.PortalParent &&
 		e.KeyboardHeight == other.KeyboardHeight &&

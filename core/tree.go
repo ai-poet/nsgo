@@ -3471,6 +3471,9 @@ func (t *Tree) Dispatch(ev driver.Event) {
 			t.devFlushScrolls()
 			t.devRecordPress(n)
 		}
+		if trace, ok := ev.Data.(interface{ InputHandled(string) }); ok && h.press != nil {
+			trace.InputHandled("OnPress")
+		}
 		press(h.press)
 		t.pressLabel(n, ev)
 	case driver.EventLongPress:
@@ -3698,6 +3701,9 @@ func (t *Tree) Dispatch(ev driver.Event) {
 				t.setState(n, statePressed, false) // the pan took the press
 			}
 			t.within(n.owner, func() {
+				if trace, ok := ev.Data.(interface{ InputHandled(string) }); ok {
+					trace.InputHandled("OnPan")
+				}
 				h.pan(PanEvent{Phase: ev.Phase, Translation: ev.Point, Velocity: ev.Velocity, Position: ev.Position, PagePosition: ev.PagePosition, ScreenPosition: ev.ScreenPosition, Values: ev.Values, Pointer: ev.PointerKind})
 			})
 		}

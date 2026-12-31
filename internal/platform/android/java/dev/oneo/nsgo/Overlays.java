@@ -48,7 +48,8 @@ final class Overlays {
         final WindowManager.LayoutParams params;
         final boolean focusable;
         /** Whether the app hid it, so a hiding of the system's tells a revoked grant. */
-        boolean hidden;
+        boolean hidden, committed, awaiting;
+        int revision;
         /** The size in pixels the app asked for, which the window takes again where the usable area grows back. */
         int width, height;
 
@@ -168,6 +169,16 @@ final class Overlays {
      */
     void open(int id, float width, float height, float x, float y, int flags) {
         if (open.get(id) != null) return;
+        try {
+            create(id, width, height, x, y, flags);
+        } catch (RuntimeException failure) {
+            Overlay o = open.get(id);
+            if (o != null) close(o, Protocol.OVERLAY_END_FAILED);
+            else ended(id, Protocol.OVERLAY_END_FAILED);
+        }
+    }
+
+    private void create(int id, float width, float height, float x, float y, int flags) {
         int now = permission();
         if (now != Protocol.OVERLAY_GRANTED) {
             ended(id, now == Protocol.OVERLAY_UNAVAILABLE ? Protocol.OVERLAY_END_UNAVAILABLE : Protocol.OVERLAY_END_DENIED);
@@ -179,7 +190,7 @@ final class Overlays {
         WindowManager windows = context.getSystemService(WindowManager.class);
         NsgoView view = new NsgoView(context, first, id);
         // Touches outside the window go to the app below; only a focusable one takes the keys, and a passive one no touches.
-        int f = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        int f = WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         if (!focusable) f |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (passive) f |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
@@ -189,7 +200,7 @@ final class Overlays {
         if (passive && Build.VERSION.SDK_INT >= 31) {
             // From Android 12 a touch passes through another app's overlay only while the windows' combined opacity is at most this, else the system drops it as untrusted.
             InputManager input = context.getSystemService(InputManager.class);
-            if (input != null) params.alpha = Math.min(1f, input.getMaximumObscuringOpacityForTouch());
+            params.alpha = input == null ? 0f : Math.min(0.8f, input.getMaximumObscuringOpacityForTouch());
         }
         float density = view.density();
         int w = Math.round(width * density), h = Math.round(height * density);
@@ -210,6 +221,7 @@ final class Overlays {
             ended(id, Protocol.OVERLAY_END_FAILED);
             return;
         }
+        view.traceBegin();
         watch();
         // The first report attaches the tree, also for a hidden window that lays nothing out.
         view.environment();
@@ -279,7 +291,7 @@ final class Overlays {
         if (Build.VERSION.SDK_INT >= 30) {
             WindowMetrics m = windows.getCurrentWindowMetrics();
             Insets in = m.getWindowInsets().getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.systemGestures());
             Rect r = new Rect(m.getBounds());
             r.left += in.left;
             r.top += in.top;
@@ -332,6 +344,14 @@ final class Overlays {
             d.writeFloat(o.params.x / density);
             d.writeFloat(o.params.y / density);
             d.write(env);
+            d.writeByte(o.hidden && view.getVisibility() == View.GONE ? 2 :
+                    o.committed && view.isAttachedToWindow() && view.isShown()
+                    && view.getWindowVisibility() == View.VISIBLE ? 1 : 0);
+            Rect area = usable(o.windows);
+            d.writeFloat(area.left / density);
+            d.writeFloat(area.top / density);
+            d.writeFloat(area.width() / density);
+            d.writeFloat(area.height() / density);
         } catch (IOException impossible) {
             throw new AssertionError(impossible);
         }
@@ -356,8 +376,8 @@ final class Overlays {
                         o.height, true);
                 try {
                     o.windows.updateViewLayout(view, p);
-                } catch (IllegalArgumentException e) {
-                    // The system removed the window meanwhile.
+                } catch (RuntimeException e) {
+                    close(o, Protocol.OVERLAY_END_FAILED);
                     return;
                 }
                 view.environment();
@@ -365,13 +385,32 @@ final class Overlays {
             }
             case Protocol.WINDOW_SHOW:
             case Protocol.WINDOW_FRONT:
-                o.hidden = false;
-                view.setVisibility(View.VISIBLE);
+                if (o.hidden) {
+                    o.revision++;
+                    o.awaiting = false;
+                    o.hidden = false;
+                    o.committed = false;
+                    view.setAlpha(1f);
+                    view.setVisibility(View.VISIBLE);
+                    mounted(view);
+                }
                 if (op == Protocol.WINDOW_FRONT && o.focusable) view.requestFocus();
                 break;
             case Protocol.WINDOW_HIDE:
+                if (o.hidden) break;
                 o.hidden = true;
-                view.setVisibility(View.GONE);
+                int rev = ++o.revision;
+                o.awaiting = false;
+                view.cancelOverlayTouch();
+                clearInput(o);
+                // Commit a transparent frame before reporting the capture barrier.
+                view.setAlpha(0f);
+                afterFrame(view, () -> {
+                    if (open.get(o.id) != o || o.revision != rev) return;
+                    o.committed = false;
+                    view.setVisibility(View.GONE);
+                    view.environment();
+                });
                 break;
             case Protocol.WINDOW_DESTROY:
                 close(o, 0);
@@ -393,56 +432,72 @@ final class Overlays {
         if (p.x == x && p.y == y && p.width == width && p.height == height) return;
         try {
             o.windows.updateViewLayout(view, p);
-        } catch (IllegalArgumentException e) {
-            // The system removed the window meanwhile.
+        } catch (RuntimeException e) {
+            close(o, Protocol.OVERLAY_END_FAILED);
         }
     }
 
-    /**
-     * Hears an overlay's window's visibility: showing starts the service once the window's first frame is on screen, as the system counts the overlay visible from then; the system hiding one the app did not hide reads the grant again, where a revoked grant has not ended it yet (watch).
-     */
+    private void clearInput(Overlay o) {
+        if (!o.focusable) return;
+        android.view.inputmethod.InputMethodManager ime =
+                o.view.getContext().getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (ime != null) ime.hideSoftInputFromWindow(o.view.getWindowToken(), 0);
+        o.view.clearFocus();
+    }
+
+    private void afterFrame(NsgoView view, Runnable done) {
+        if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated()) {
+            view.getViewTreeObserver().registerFrameCommitCallback(done);
+        } else {
+            view.postOnAnimation(() -> view.postOnAnimation(done));
+        }
+        view.invalidate();
+    }
+
+    /** Wait for content, not the empty decor's first traversal. */
+    void mounted(NsgoView view) {
+        Overlay o = open.get(view.surface());
+        if (o == null || o.view != view || o.committed || o.awaiting || o.hidden) return;
+        o.awaiting = true;
+        int rev = o.revision;
+        afterFrame(view, () -> {
+            if (open.get(o.id) != o || rev != o.revision) return;
+            o.awaiting = false;
+            if (!view.isShown() || view.getWindowVisibility() != View.VISIBLE) return;
+            if (!serviceStarted && !startService(o.id)) {
+                close(o, Protocol.OVERLAY_END_FAILED);
+                return;
+            }
+            o.committed = true;
+            view.traceWindow();
+            view.environment();
+        });
+    }
+
     void visibility(NsgoView view, int visibility) {
         Overlay o = open.get(view.surface());
         if (o == null || o.view != view) return;
-        if (visibility == View.VISIBLE) {
-            if (serviceStarted) return;
-            Runnable start = () -> start(view, true);
-            if (Build.VERSION.SDK_INT >= 29) {
-                view.getViewTreeObserver().registerFrameCommitCallback(start);
-                // A frame comes, to commit.
-                view.invalidate();
-            } else {
-                view.post(start);
-            }
-            return;
+        view.traceWindow();
+        if (visibility != View.VISIBLE && !o.hidden && !Settings.canDrawOverlays(first.getContext())) {
+            close(o, Protocol.OVERLAY_END_REVOKED);
         }
-        if (!o.hidden && !Settings.canDrawOverlays(first.getContext())) close(o, Protocol.OVERLAY_END_REVOKED);
-    }
-
-    /** Starts the service for view's overlay, still open, retrying once a moment later where the system refuses it as its window shows, and ends the overlay if it refuses again. */
-    private void start(NsgoView view, boolean retry) {
-        Overlay o = open.get(view.surface());
-        if (o == null || o.view != view || serviceStarted || startService()) return;
-        if (retry) view.postDelayed(() -> start(view, false), 250);
-        else close(o, Protocol.OVERLAY_END_FAILED);
     }
 
     /** Starts OverlayService in the foreground; whether the system took it. */
-    private boolean startService() {
+    private boolean startService(int epoch) {
         Context app = first.getContext().getApplicationContext();
-        OverlayService.owner = this;
-        OverlayService.wanted = true;
+        OverlayService.request(this, epoch);
         try {
-            ComponentName started = app.startForegroundService(new Intent(app, OverlayService.class));
+            ComponentName started = app.startForegroundService(new Intent(app, OverlayService.class).putExtra("epoch", epoch));
             if (started == null) {
                 Log.w(TAG, "the app's manifest declares no OverlayService: nsgo build adds it with SYSTEM_ALERT_WINDOW in android.permissions");
-                OverlayService.wanted = false;
+                OverlayService.rejected(epoch);
                 return false;
             }
         } catch (RuntimeException e) {
             // ForegroundServiceStartNotAllowedException, a missing permission among them.
             Log.w(TAG, "the overlay's foreground service does not start", e);
-            OverlayService.wanted = false;
+            OverlayService.rejected(epoch);
             return false;
         }
         serviceStarted = true;
@@ -453,15 +508,13 @@ final class Overlays {
     private void stopService() {
         if (!serviceStarted) return;
         serviceStarted = false;
-        OverlayService.wanted = false;
-        OverlayService running = OverlayService.running;
-        if (running != null) running.stop();
+        OverlayService.release(this);
     }
 
     /** OverlayService ended without being asked, or could not go into the foreground: every overlay ends, as nothing keeps the process. */
     void serviceEnded(boolean failed) {
         serviceStarted = false;
-        OverlayService.wanted = false;
+        OverlayService.release(this);
         endAll(failed ? Protocol.OVERLAY_END_FAILED : Protocol.OVERLAY_END_REMOVED);
     }
 
@@ -479,9 +532,11 @@ final class Overlays {
 
     /** Removes o's window and lets go of its view; reason, unless 0, ends its tree. The service stops with the last overlay, and a first view kept only for the overlays ends the app's process unless a background location stream keeps it. */
     private void close(Overlay o, int reason) {
+        if (open.get(o.id) != o) return;
         open.remove(o.id);
+        clearInput(o);
         try {
-            o.windows.removeView(o.view);
+            o.windows.removeViewImmediate(o.view);
         } catch (IllegalArgumentException e) {
             // The system removed it already.
         }

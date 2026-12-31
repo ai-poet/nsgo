@@ -211,6 +211,18 @@ func newSurfaceFence() *surfaceFence {
 	return &surfaceFence{state: map[uint32]*surfaceGenState{}}
 }
 
+// registerOverlay reserves a one-shot core tree ID before Java sees its open.
+// Unlike client views these surfaces never reattach, even after an early end.
+func (f *surfaceFence) registerOverlay(id uint32) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if id == 0 || id >= surfaceClientBase || f.state[id] != nil {
+		return false
+	}
+	f.state[id] = &surfaceGenState{}
+	return true
+}
+
 // attach records a new active attachment generation for surface id.
 // Returns false if the generation is stale (<= current active generation) or
 // the surface was already permanently closed.
@@ -263,28 +275,33 @@ func (f *surfaceFence) end(id uint32) {
 // permits reports whether an event on surface id for nodeID carrying generation
 // (0 for legacy untagged peers) belongs to the current live attachment.
 func (f *surfaceFence) permits(id uint32, nodeID driver.NodeID, generation uint64) bool {
+	return f.rejection(id, nodeID, generation) == ""
+}
+
+func (f *surfaceFence) rejection(id uint32, nodeID driver.NodeID, generation uint64) string {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	st := f.state[id]
-	if st == nil {
-		// Legacy surface 0 before any explicit attach/detach.
-		return id == 0 && generation == 0
+	switch {
+	case st == nil:
+		if id == 0 && generation == 0 {
+			return ""
+		}
+		return "unknown"
+	case st.closed:
+		return "closed"
+	case st.detached && nodeID != 0:
+		return "detached"
+	case generation == 0:
+		return ""
+	case st.detached:
+		if generation < st.active {
+			return "generation"
+		}
+	case st.active != 0 && generation != st.active:
+		return "generation"
 	}
-	if st.closed {
-		return false
-	}
-	if st.detached && nodeID != 0 {
-		return false
-	}
-	if generation == 0 {
-		// Untagged legacy peer event: allowed while attached (or node-less control event).
-		return true
-	}
-	if st.detached {
-		// Node-less control events while detached are allowed only if not from an older generation.
-		return generation >= st.active
-	}
-	return st.active == 0 || generation == st.active
+	return ""
 }
 
 // activeGeneration returns the current generation recorded for surface id.
