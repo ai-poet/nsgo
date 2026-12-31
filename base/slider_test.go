@@ -1,0 +1,231 @@
+package base_test
+
+import (
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+var sliderDesktop = nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+
+// slider is a 200-point Slider whose thumb is "thumb".
+func slider(s base.Slider) base.Slider {
+	s.TestID, s.ThumbTestID, s.Label = "slider", "thumb", "Volume"
+	s.Style = core.Style{Width: core.Pt(200), Height: core.Pt(20)}
+	s.TrackStyle = core.Style{Height: core.Pt(20)}
+	s.IndicatorStyle = core.Style{Height: core.Pct(100)}
+	s.ThumbStyle = core.Style{Width: core.Pt(10), Height: core.Pt(10)}
+	return s
+}
+
+// TestSliderPageKeys moves a thumb by a tenth of the range with the Page
+// keys and Shift with an arrow, along the layout's direction.
+func TestSliderPageKeys(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rtl  bool
+		keys []string
+		want float64
+	}{
+		{"page up", false, []string{"pageup"}, 60},
+		{"page down", false, []string{"pagedown"}, 40},
+		{"shift right", false, []string{"shift+right"}, 60},
+		{"shift down", false, []string{"shift+down"}, 40},
+		{"shift right to left", true, []string{"shift+right"}, 40},
+		{"right", false, []string{"right"}, 51},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var value float64
+			app := nsgotest.Start(t, func(*core.Scope) core.Node {
+				return slider(base.Slider{DefaultValue: base.SingleValue(50), OnChange: func(v base.SliderValue) { value = v.End }})
+			}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, RTL: c.rtl}))
+			app.Focus("id:thumb")
+			for _, k := range c.keys {
+				app.Key(k)
+			}
+			if value != c.want {
+				t.Fatalf("%v gave %v, want %v", c.keys, value, c.want)
+			}
+		})
+	}
+}
+
+// TestSliderDragFollowsTheValue shows the app's value during a drag, so
+// a value it holds back or rewrites shows at once.
+func TestSliderDragFollowsTheValue(t *testing.T) {
+	var value *core.Signal[base.SliderValue]
+	var asked, ended base.SliderValue
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, base.SingleValue(20))
+		return slider(base.Slider{Value: value.Get, OnChangeEnd: func(v base.SliderValue) { ended = v },
+			OnChange: func(v base.SliderValue) {
+				asked = v
+				// The app holds the value at 40.
+				value.Set(base.SingleValue(min(v.End, 40)))
+			}})
+	}, sliderDesktop)
+	// The thumb's left edge is its value's place, which its transform
+	// centers it on.
+	center := func() core.Points { return app.Find("id:thumb").Frame.Origin.X }
+	finger := app.Touch("id:thumb", core.Point{X: 5, Y: 5})
+	finger.Move(core.Point{X: 25, Y: 5})
+	if asked.End != 30 || center() != 60 {
+		t.Fatalf("asked %v, thumb at %v; want 30 at 60", asked, center())
+	}
+	finger.Move(core.Point{X: 125, Y: 5})
+	if asked.End != 80 || center() != 80 {
+		t.Fatalf("asked %v, thumb at %v; want 80 asked and the thumb at the app's 40", asked, center())
+	}
+	app.Post(func() { value.Set(base.SingleValue(10)) })
+	app.Settle()
+	if center() != 20 {
+		t.Fatalf("the thumb is at %v mid drag, want the app's new 10 at 20", center())
+	}
+	finger.Lift()
+	if ended != base.SingleValue(80) {
+		t.Fatalf("the drag ended at %v, want the value last asked for", ended)
+	}
+}
+
+// TestSliderFractionalMaximumAndContinuousText checks that a shorter final
+// interval ending at a fractional Max is reachable by drag, keyboard and
+// accessibility actions, and that accessibility text matches endpoints,
+// continuous values and interior decimal steps for single and range sliders.
+func TestSliderFractionalMaximumAndContinuousText(t *testing.T) {
+	t.Run("single fractional max", func(t *testing.T) {
+		var value base.SliderValue
+		app := nsgotest.Start(t, func(*core.Scope) core.Node {
+			return slider(base.Slider{
+				DefaultValue: base.SingleValue(2),
+				Min:          func() float64 { return 0 },
+				Max:          func() float64 { return 2.4 },
+				Step:         func() float64 { return 1 },
+				OnChange:     func(v base.SliderValue) { value = v },
+			})
+		}, sliderDesktop)
+		app.Focus("id:thumb")
+		app.Key("right")
+		if value != base.SingleValue(2.4) {
+			t.Fatalf("Right from 2 gave %v, want 2.4", value)
+		}
+		if v := app.Find("id:thumb").Props.Value; v.Now != float32(2.4) || v.Text != "2.4" {
+			t.Fatalf("a11y at max = %+v, want Now=2.4 Text=%q", v, "2.4")
+		}
+		app.Key("left")
+		if value != base.SingleValue(2) {
+			t.Fatalf("Left from 2.4 gave %v, want 2", value)
+		}
+		if v := app.Find("id:thumb").Props.Value; v.Now != 2 || v.Text != "2" {
+			t.Fatalf("a11y after stepping back = %+v, want Now=2 Text=%q", v, "2")
+		}
+		// Drag to the end of the 200-point track.
+		finger := app.Touch("id:thumb", core.Point{X: 5, Y: 5})
+		finger.Move(core.Point{X: 100, Y: 5})
+		finger.Lift()
+		if value != base.SingleValue(2.4) {
+			t.Fatalf("drag to end gave %v, want 2.4", value)
+		}
+		if v := app.Find("id:thumb").Props.Value; v.Now != float32(2.4) || v.Text != "2.4" {
+			t.Fatalf("a11y after drag to max = %+v, want Now=2.4 Text=%q", v, "2.4")
+		}
+	})
+
+	t.Run("continuous value text", func(t *testing.T) {
+		var value base.SliderValue
+		app := nsgotest.Start(t, func(*core.Scope) core.Node {
+			return slider(base.Slider{
+				DefaultValue: base.SingleValue(0),
+				Min:          func() float64 { return 0 },
+				Max:          func() float64 { return 1 },
+				Step:         func() float64 { return 0 },
+				OnChange:     func(v base.SliderValue) { value = v },
+			})
+		}, sliderDesktop)
+		// 50 pt along a 200-point track is 0.25.
+		finger := app.Touch("id:thumb", core.Point{X: 5, Y: 5})
+		finger.Move(core.Point{X: 55, Y: 5})
+		finger.Lift()
+		if value != base.SingleValue(0.25) {
+			t.Fatalf("drag to quarter gave %v, want 0.25", value)
+		}
+		if v := app.Find("id:thumb").Props.Value; v.Now != 0.25 || v.Text != "0.25" {
+			t.Fatalf("continuous a11y = %+v, want Now=0.25 Text=%q", v, "0.25")
+		}
+	})
+
+	t.Run("decimal step rounding", func(t *testing.T) {
+		var value base.SliderValue
+		app := nsgotest.Start(t, func(*core.Scope) core.Node {
+			return slider(base.Slider{
+				DefaultValue: base.SingleValue(0),
+				Min:          func() float64 { return 0 },
+				Max:          func() float64 { return 1 },
+				Step:         func() float64 { return 0.1 },
+				OnChange:     func(v base.SliderValue) { value = v },
+			})
+		}, sliderDesktop)
+		app.Focus("id:thumb")
+		app.Key("right")
+		app.Key("right")
+		app.Key("right")
+		if value != base.SingleValue(0.3) {
+			t.Fatalf("three 0.1 steps gave %v, want 0.3", value)
+		}
+		if v := app.Find("id:thumb").Props.Value; v.Now != float32(0.3) || v.Text != "0.3" {
+			t.Fatalf("decimal step a11y = %+v, want Now=0.3 Text=%q", v, "0.3")
+		}
+	})
+
+	t.Run("range slider fractional max and continuous", func(t *testing.T) {
+		var ranged base.SliderValue
+		app := nsgotest.Start(t, func(*core.Scope) core.Node {
+			return slider(base.Slider{
+				DefaultValue:     base.RangeValue(1, 2),
+				Min:              func() float64 { return 0 },
+				Max:              func() float64 { return 2.4 },
+				Step:             func() float64 { return 1 },
+				StartThumbTestID: "start",
+				StartLabel:       "Minimum",
+				OnChange:         func(v base.SliderValue) { ranged = v },
+			})
+		}, sliderDesktop)
+		app.AccessibilityAction("id:thumb", core.ActionIncrement)
+		if ranged != base.RangeValue(1, 2.4) {
+			t.Fatalf("increment range end from 2 gave %v, want [1, 2.4]", ranged)
+		}
+		if hi, lo := app.Find("id:thumb").Props.Value, app.Find("id:start").Props.Value; hi.Now != float32(2.4) || hi.Text != "2.4" || lo.Max != float32(2.4) || lo.Text != "1" {
+			t.Fatalf("range a11y at max = start %+v, end %+v", lo, hi)
+		}
+		app.AccessibilityAction("id:thumb", core.ActionDecrement)
+		if ranged != base.RangeValue(1, 2) {
+			t.Fatalf("decrement range end from 2.4 gave %v, want [1, 2]", ranged)
+		}
+		// Drag the end thumb to the end of the track.
+		finger := app.Touch("id:thumb", core.Point{X: 5, Y: 5})
+		finger.Move(core.Point{X: 100, Y: 5})
+		finger.Lift()
+		if ranged != base.RangeValue(1, 2.4) {
+			t.Fatalf("drag range end to max gave %v, want [1, 2.4]", ranged)
+		}
+		if hi := app.Find("id:thumb").Props.Value; hi.Now != float32(2.4) || hi.Text != "2.4" {
+			t.Fatalf("range end a11y after drag = %+v, want Now=2.4 Text=%q", hi, "2.4")
+		}
+
+		// Continuous range slider reports fractional accessibility text on both thumbs.
+		contApp := nsgotest.Start(t, func(*core.Scope) core.Node {
+			return slider(base.Slider{
+				DefaultValue:     base.RangeValue(0.25, 0.75),
+				Min:              func() float64 { return 0 },
+				Max:              func() float64 { return 1 },
+				Step:             func() float64 { return 0 },
+				StartThumbTestID: "start",
+				StartLabel:       "Minimum",
+			})
+		}, sliderDesktop)
+		if lo, hi := contApp.Find("id:start").Props.Value, contApp.Find("id:thumb").Props.Value; lo.Text != "0.25" || hi.Text != "0.75" {
+			t.Fatalf("continuous range a11y = start %+v, end %+v; want 0.25 and 0.75", lo, hi)
+		}
+	})
+}

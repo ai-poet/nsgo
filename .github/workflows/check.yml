@@ -1,0 +1,177 @@
+name: Check
+
+# Checks Go formatting and builds and vets every target; test.yml runs the tests. A pull request runs Changes first and skips Build and vet when every changed file is a docs file; otherwise Build and vet checks formatting and vets each non-Apple platform's primary architecture. The merge queue and manual runs also vet the secondary non-Apple architectures, Android host development, an app built by the Go minor below the floor, and Apple's targets on macOS (skipping Apple when changes.yml says a change cannot affect them).
+on:
+  pull_request:
+    # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  # The merge queue tests each pull request on top of the ones ahead of it before it lands on main.
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Changes
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    uses: ./.github/workflows/changes.yml
+    # Detect shares Build and vet's Cirun project.
+    with:
+      runner: ${{ vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER }}
+
+  # The required check Go formatting. A pull request skips it, which counts as passed, as Build and vet checks the formatting first; the merge queue runs it.
+  format:
+    name: Go formatting
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/nsgo-dev/ci-base@sha256:bc8758ee0ec3806bcc448cd698e684d6f76b2e9238100b34fa47f05d075c344a
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          go-cache: 'false'
+      - name: Check tracked Go files
+        shell: bash
+        run: |
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+
+  # The required check Build and vet. go tool nsgo check -target all names the targets a Mac with Go and Xcode builds (cmd/nsgo/build.go, goAndXcodeTargets), and Apple's need cgo against Xcode's SDKs, which Linux has none of. So this job vets the rest and the apple job below only Apple's; a target added to cmd/nsgo/build.go's targets joins one of the two lists.
+  check:
+    name: Build and vet
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.code != 'false' }}
+    # NSGO_CHECK_RUNNER, or else NSGO_TEST_RUNNER, moves this job to a GCP Spot VM defined in nsgo-dev/.cirun (cirun-linux-qq bills a second account's credit); fork pull requests get no repository variables and keep the hosted runner.
+    runs-on: ${{ (vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER) && format('{0}--{1}', vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/nsgo-dev/ci-base@sha256:bc8758ee0ec3806bcc448cd698e684d6f76b2e9238100b34fa47f05d075c344a
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+      - name: Check tracked Go files are formatted
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      # The nested module check takes seconds, so it runs before the vet.
+      # A stale go.mod then fails the job in a minute, not after the vet.
+      - name: Check the benchmark module
+        # ci-base has no gcc so CGO_ENABLED defaults to 0 while fyne's go-gl/gl requires the cgo build tag (go list evaluates tags without invoking gcc).
+        env:
+          CGO_ENABLED: '1'
+        run: go list -mod=readonly ./...
+        working-directory: benchmark
+      - name: Build and vet primary non-Apple targets
+        run: go tool nsgo check -target macos_arm64,windows_x64,linux_x64,web,tui,android_arm64,harmonyos
+      - name: Build and vet secondary non-Apple architectures
+        if: github.event_name != 'pull_request'
+        run: go tool nsgo check -target macos_x64,windows_arm64,linux_arm64
+      # The Android host tags build a different set of packages.
+      - name: Build and vet Android host development
+        if: github.event_name != 'pull_request'
+        env:
+          GOFLAGS: -tags=nsgodev,nsgoandroidhost
+        run: go tool nsgo check -target macos_arm64,linux_x64,windows_x64
+      # An app's go.mod declares the floor, as nsgo init writes it, so an install
+      # older than the floor builds by selecting it. This repeats that on the
+      # minor below the floor, where a change that only the floor's toolchain
+      # compiles fails. It runs in the merge queue and manual runs, and comes
+      # last as it installs another Go.
+      - name: Name the floor and the minor below it
+        id: floor
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          floor=$(awk '$1 == "go" { print $2; exit }' go.mod)
+          printf 'floor=%s\nprevious=1.%d.x\n' "$floor" "$(( $(cut -d. -f2 <<<"$floor") - 1 ))" >> "$GITHUB_OUTPUT"
+      - name: Set up the previous minor
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.floor.outputs.previous }}
+          cache: false
+      - name: Build an app that declares the floor
+        if: github.event_name != 'pull_request'
+        env:
+          FLOOR: ${{ steps.floor.outputs.floor }}
+          GOFLAGS: -mod=mod
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          cd "$dir"
+          running=$(go version | awk '{ print $3 }')
+          if [ "$running" = "go$FLOOR" ]; then
+            echo "::error::This check needs an install older than the floor, and $running is not."
+            exit 1
+          fi
+          cat > go.mod <<EOF
+          module example.com/older
+
+          go $FLOOR
+
+          require github.com/nsgo-dev/nsgo v0.0.0
+
+          replace github.com/nsgo-dev/nsgo => $GITHUB_WORKSPACE
+          EOF
+          cat > main.go <<'EOF'
+          package main
+
+          import _ "github.com/nsgo-dev/nsgo/core"
+
+          func main() {}
+          EOF
+          GOTOOLCHAIN=auto go build -o app .
+          built=$(go version ./app | awk '{ print $2 }')
+          if [ "$built" != "go$FLOOR" ]; then
+            echo "::error::The build used $built, not the floor go$FLOOR."
+            exit 1
+          fi
+          echo "The install $running built with $built, the floor."
+
+  apple:
+    name: Build and vet (Apple)
+    needs: changes
+    # Runs only in the merge queue, by hand and for a release, never on a pull request: a public repository gets few macOS runners, and pull request runs queued ahead of merge groups made every group time out. A skipped job counts as passed, so the pull request still reaches the queue, and an Apple failure there removes it from the batch. In the queue it still skips a change that cannot affect Apple's targets (changes.yml); a failed changes job runs it.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.apple != 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+      - name: Build and vet iOS, tvOS and watchOS
+        run: go tool nsgo check -target ios,ios_simulator,tvos,tvos_simulator,watchos,watchos_simulator
