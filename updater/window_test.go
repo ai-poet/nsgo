@@ -133,7 +133,11 @@ func TestUpdateWindowDownloadsAndRelaunches(t *testing.T) {
 	checkForUpdates(app, root)
 	win := app.Surface("title:" + windowTitle)
 	win.Press("id:updater.button.install")
-	app.WaitUntil(5*time.Second, func() bool { return win.Exists("id:updater.progress.message") })
+	// The window mounts its progress text before the first download callback.
+	app.WaitUntil(5*time.Second, func() bool {
+		state := updater.Status(root)
+		return state.Loaded == 400000 && state.Total == 1000000 && win.Exists("id:updater.progress.message")
+	})
 	texts := strings.Join(win.Texts(), "\n")
 	for _, want := range []string{"Downloading update…", "400 KB of 1.0 MB", "Cancel"} {
 		if !strings.Contains(texts, want) {
