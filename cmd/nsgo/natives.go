@@ -37,7 +37,7 @@ func linkedDir(ctx context.Context, p *project, env []string, pkg string, extra 
 		return "", err
 	}
 	args = append(args, tagsArgs(tags)...)
-	cmd := exec.CommandContext(ctx, "go", append(args, ".")...)
+	cmd := exec.CommandContext(ctx, goCommand(env), append(args, ".")...)
 	cmd.Dir = p.Dir
 	cmd.Env = append(os.Environ(), env...)
 	var stderr bytes.Buffer
@@ -108,7 +108,7 @@ func addIOSFrameworks(ctx context.Context, p *project, sys *appleOS, app string,
 	if err := copyLibrary(lib, binary); err != nil {
 		return err
 	}
-	if err := run(ctx, "install_name_tool", "-id", "@rpath/"+ghosttyFramework+"/GhosttyVT", binary); err != nil {
+	if err := setInstallName(ctx, binary, "@rpath/"+ghosttyFramework+"/GhosttyVT"); err != nil {
 		return err
 	}
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
@@ -250,7 +250,7 @@ func addAppleEmbeddedLibraries(ctx context.Context, p *project, sys *appleOS, di
 		if err := run(ctx, "lipo", append([]string{"-create", "-output", binary}, libraries...)...); err != nil {
 			return err
 		}
-		if err := run(ctx, "install_name_tool", "-id", install, binary); err != nil {
+		if err := setInstallName(ctx, binary, install); err != nil {
 			return err
 		}
 		if err := runCodesign(ctx, "--force", "--sign", "-", fw); err != nil {
