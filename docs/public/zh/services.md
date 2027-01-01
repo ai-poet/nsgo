@@ -261,6 +261,19 @@ widget.OnIntent(func(ctx context.Context, in widget.Intent) (string, error) {
 
 应用在 `shortcuts:` 中至少声明一项时，`shortcuts:` 与 `core.SetShortcuts` 的条目也会出现在这里。它们是同一个操作“打开快捷操作”的可选值，对 Siri 说出条目标题和应用名即可打开，例如 “New Note in MyApp”。应用运行过一次后系统才会列出它们；应用关闭期间，系统保留 `core.SetShortcuts` 上次设置的条目；它们合计占用十个带 `phrases` 的意图中的一个。打开后与主屏幕和程序坞一样，通过 `cx.OnOpenLinks` 送达 `Link`。
 
+这个操作的文字和短语来自 `github.com/nsgo-dev/nsgo/widget/locales`，已有英语、日语、简体中文和繁体中文。应用的目录文件可以补充语言或替换文字：
+
+```yaml
+# locales/de.yaml
+github.com/nsgo-dev/nsgo/widget/locales:
+  quickAction: Schnellaktion
+  openQuickAction: Schnellaktion öffnen
+  openShortcut: "{shortcut} öffnen"
+  shortcutPhrase: "{shortcut} in {app} öffnen"
+```
+
+`shortcutPhrase` 中 `{shortcut}` 和 `{app}` 各出现一次。在任何语言中，Siri 也接受条目标题加应用名，前后顺序不限，因此没有译文的语言仍可使用。
+
 macOS 只运行由开发团队签名的应用的意图：临时签名（ad hoc）的应用，例如 `nsgo dev` 和 `-sign -` 构建的，快捷指令 App 会列出其操作但无法运行。iOS 模拟器不需要团队签名，可以先在那里试用。
 
 构建意图需要 Xcode。没有 Xcode 时，构建会给出警告，并且不把 `shortcuts:` 的条目加入 Siri 与快捷指令；带 `intents:` 的应用则构建失败。

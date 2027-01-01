@@ -11,9 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	projectcfg "github.com/nsgo-dev/nsgo/project"
-
 	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
+	projectcfg "github.com/nsgo-dev/nsgo/project"
 )
 
 // embedWidgetsProject has every kind of thing an extension carries: a kind with localized texts and parameters, and Live Activities.
@@ -108,8 +107,8 @@ func TestEmbedWidgets(t *testing.T) {
 			t.Errorf("compiled nothing for %s", triple)
 		}
 	}
-	for _, file := range []string{"Intents.swift", "Shortcuts.swift"} {
-		if strings.Contains(all, file) {
+	for _, file := range []string{"Intents.swift", "AppIntents.swift", "Shortcuts.swift"} {
+		if strings.Contains(all, "/"+file) {
 			t.Errorf("compiled the app's %s for the host", file)
 		}
 	}

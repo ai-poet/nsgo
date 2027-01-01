@@ -20,15 +20,27 @@ import (
 // intentsKey is the Info.plist's entry that has the app load the library of its App Intents as it starts (internal/platform/apple).
 const intentsKey = "NSGoAppIntents"
 
-// shortcutTexts are the texts of the intent of shortcuts in NSGo's languages, by the English ones Shortcuts.swift and the phrase of shortcutPhrases have.
-var shortcutTexts = map[string]map[string]string{
-	"ja":      {"Quick Action": "クイックアクション", "Open Quick Action": "クイックアクションを開く", "Open ${shortcut}": "${shortcut}を開く", "${shortcut} in ${applicationName}": "${applicationName}で${shortcut}"},
-	"zh-Hans": {"Quick Action": "快捷操作", "Open Quick Action": "打开快捷操作", "Open ${shortcut}": "打开${shortcut}", "${shortcut} in ${applicationName}": "在${applicationName}中${shortcut}"},
-	"zh-Hant": {"Quick Action": "快速動作", "Open Quick Action": "打開快速動作", "Open ${shortcut}": "打開${shortcut}", "${shortcut} in ${applicationName}": "在${applicationName}中${shortcut}"},
+// shortcutCatalog holds the words of the intent of shortcuts; its importPath is the key an app's catalogs supply them under.
+var shortcutCatalog = &nativeCatalog{importPath: nsgoModule + "/widget/locales", languages: []string{"en", "ja", "zh-Hans", "zh-Hant"}, messages: map[string]map[string]string{
+	"en":      {"quickAction": "Quick Action", "openQuickAction": "Open Quick Action", "openShortcut": "Open {shortcut}", "shortcutPhrase": "{shortcut} in {app}"},
+	"ja":      {"quickAction": "クイックアクション", "openQuickAction": "クイックアクションを開く", "openShortcut": "{shortcut}を開く", "shortcutPhrase": "{app}で{shortcut}"},
+	"zh-Hans": {"quickAction": "快捷操作", "openQuickAction": "打开快捷操作", "openShortcut": "打开{shortcut}", "shortcutPhrase": "在{app}中{shortcut}"},
+	"zh-Hant": {"quickAction": "快速動作", "openQuickAction": "開啟快速動作", "openShortcut": "開啟{shortcut}", "shortcutPhrase": "在{app}中{shortcut}"},
+}}
+
+// shortcutTexts are the messages of shortcutCatalog that Shortcuts.swift says; the English ones in it are their keys in Localizable.strings.
+var shortcutTexts = []string{"quickAction", "openQuickAction", "openShortcut"}
+
+// shortcutArgs writes a message's arguments as the metadata and the .strings files do.
+var shortcutArgs = map[string]string{"shortcut": "${shortcut}", "app": intentApplicationName}
+
+// shortcutKey is the text of shortcutCatalog's source that names a message in Swift and the .strings files.
+func shortcutKey(key string) string {
+	return replaceArgs(shortcutCatalog.messages[shortcutCatalog.languages[0]][key], shortcutArgs)
 }
 
-// shortcutPhrases are what users say to Siri for a shortcut: the first two are of no language, for apps in those shortcutTexts lacks.
-var shortcutPhrases = []string{"${shortcut} ${applicationName}", "${applicationName} ${shortcut}", "${shortcut} in ${applicationName}"}
+// neutralPhrases are what users say to Siri for a shortcut in any language, which work where shortcutPhrase has no translation.
+var neutralPhrases = []string{"${shortcut} ${applicationName}", "${applicationName} ${shortcut}"}
 
 // hasIntents reports whether the app asks for App Intents: of its own, or for its shortcuts. An App Clip and a test's host have none.
 func (p *project) hasIntents() bool {
@@ -70,13 +82,9 @@ type intentPhrase struct {
 // intentPhrases reads a phrase, a catalog key or text, whose {app} becomes the app's name.
 func (p *project) intentPhrases() (map[string]intentPhrase, error) {
 	phrases := map[string]intentPhrase{}
-	var c *catalog
-	if p.I18n.Dir != "" && hasCatalogs(p.I18n.Dir) {
-		loaded, ds := loadCatalog(p.I18n.Dir, p.I18n.Source)
-		if err := ds.err(); err != nil {
-			return nil, err
-		}
-		c = loaded
+	c, err := p.loadedCatalog()
+	if err != nil {
+		return nil, err
 	}
 	for _, in := range p.Intents {
 		for _, phrase := range in.Phrases {
@@ -192,10 +200,10 @@ func intentsSwift(p *project) (string, error) {
 		}
 		b.WriteString("]\n")
 		var said []string
-		for _, phrase := range shortcutPhrases {
+		for _, phrase := range append(slices.Clone(neutralPhrases), shortcutKey("shortcutPhrase")) {
 			said = append(said, `"`+strings.NewReplacer("${shortcut}", `\(\.$shortcut)`, intentApplicationName, `\(.applicationName)`).Replace(phrase)+`"`)
 		}
-		fmt.Fprintf(&shortcuts, "        AppShortcut(intent: NSGoOpenShortcut(), phrases: [%s], shortTitle: \"Open Quick Action\", systemImageName: \"bolt\")\n", strings.Join(said, ", "))
+		fmt.Fprintf(&shortcuts, "        AppShortcut(intent: NSGoOpenShortcut(), phrases: [%s], shortTitle: %s, systemImageName: \"bolt\")\n", strings.Join(said, ", "), swiftString(shortcutKey("openQuickAction")))
 	}
 	if shortcuts.Len() > 0 {
 		b.WriteString("\n@available(iOS 16.0, macOS 13.0, *)\nstruct NSGoAppShortcuts: AppShortcutsProvider {\n    static var appShortcuts: [AppShortcut] {\n" + shortcuts.String() + "    }\n}\n")
@@ -243,27 +251,36 @@ func (p *project) writeIntentLocalizations(resources string) error {
 		}
 	}
 	if len(p.Shortcuts) > 0 {
-		langs, err := p.catalogLanguages()
+		c, err := p.loadedCatalog()
 		if err != nil {
 			return err
 		}
+		var langs []string
+		if c != nil {
+			langs = c.languages()
+		}
+		words := shortcutCatalog.with(c)
 		for _, lang := range langs {
-			texts := shortcutTexts[shortcutLanguage(lang)]
-			for key, text := range texts {
-				if !slices.Contains(shortcutPhrases, key) {
-					add(l, lang, key, text)
+			for _, key := range shortcutTexts {
+				text, _, err := words.text(lang, key, shortcutArgs)
+				if err != nil {
+					return err
 				}
+				add(l, lang, shortcutKey(key), text)
 			}
-			for _, phrase := range shortcutPhrases {
-				text := texts[phrase]
-				switch {
-				case text != "":
-				case lang == "en" || strings.HasPrefix(lang, "en-"):
-					text = phrase
-				default:
-					text = strings.Replace(phrase, " in ", " ", 1)
-				}
-				add(spoken, lang, phrase, text)
+			phrase, translated, err := words.text(lang, "shortcutPhrase", shortcutArgs)
+			if err != nil {
+				return err
+			}
+			if strings.Count(phrase, intentApplicationName) != 1 || strings.Count(phrase, "${shortcut}") != 1 {
+				return fmt.Errorf("%s: shortcutPhrase in %s names {shortcut} and {app} once each", shortcutCatalog.importPath, lang)
+			}
+			if !translated {
+				phrase = neutralPhrases[0]
+			}
+			add(spoken, lang, shortcutKey("shortcutPhrase"), phrase)
+			for _, neutral := range neutralPhrases {
+				add(spoken, lang, neutral, neutral)
 			}
 		}
 	}
@@ -273,28 +290,13 @@ func (p *project) writeIntentLocalizations(resources string) error {
 	return spoken.write(resources, "AppShortcuts.strings")
 }
 
-// shortcutLanguage is the language of shortcutTexts that an app's language reads.
-func shortcutLanguage(lang string) string {
-	base, region, _ := strings.Cut(lang, "-")
-	switch {
-	case base == "zh" && (strings.HasPrefix(region, "Hant") || region == "TW" || region == "HK" || region == "MO"):
-		return "zh-Hant"
-	case base == "zh":
-		return "zh-Hans"
-	}
-	return base
-}
-
-// catalogLanguages are the languages of the app's catalogs.
-func (p *project) catalogLanguages() ([]string, error) {
+// loadedCatalog is the app's catalogs, nil for an app without them.
+func (p *project) loadedCatalog() (*catalog, error) {
 	if p.I18n.Dir == "" || !hasCatalogs(p.I18n.Dir) {
 		return nil, nil
 	}
 	c, ds := loadCatalog(p.I18n.Dir, p.I18n.Source)
-	if err := ds.err(); err != nil {
-		return nil, err
-	}
-	return slices.Sorted(maps.Keys(c.files)), nil
+	return c, ds.err()
 }
 
 // addIOSIntents puts what the system reads of the app's intents into an iOS bundle whose Info.plist and App Intents metadata are there already.

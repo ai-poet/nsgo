@@ -317,6 +317,19 @@ The system shows and says the text, and hands it to the shortcut's next action. 
 
 The entries of `shortcuts:` and `core.SetShortcuts` are there too, in an app that declares at least one in `shortcuts:`. They are the values of one action, Open Quick Action, and Siri opens one by its title and the app's name, such as "New Note in MyApp". The system lists them once the app has run, keeps what `core.SetShortcuts` set while the app is closed, and counts them as one of the ten intents with `phrases`. Opening one delivers its `Link` through `cx.OnOpenLinks`, as from the home screen and the Dock.
 
+The action's words and the phrase come from `github.com/nsgo-dev/nsgo/widget/locales`, in English, Japanese and Simplified and Traditional Chinese. An app's catalogs can add a language or replace a word:
+
+```yaml
+# locales/de.yaml
+github.com/nsgo-dev/nsgo/widget/locales:
+  quickAction: Schnellaktion
+  openQuickAction: Schnellaktion öffnen
+  openShortcut: "{shortcut} öffnen"
+  shortcutPhrase: "{shortcut} in {app} öffnen"
+```
+
+`shortcutPhrase` names `{shortcut}` and `{app}` once each. In every language Siri also takes the title and the app's name alone, in either order, so a language without the phrase still works.
+
 macOS runs the intents only of an app signed by a development team: of one signed ad hoc, as by `nsgo dev` and `-sign -`, the Shortcuts app lists the actions but cannot run them. The iOS simulator runs them without a team, so try them there first.
 
 Building intents needs Xcode. Without it a build leaves the entries of `shortcuts:` out of Siri and the Shortcuts app, with a warning, and fails for an app with `intents:`.
