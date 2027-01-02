@@ -1166,6 +1166,7 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 		}
 		var attrMaps []softAttrBinding
 		if comb != nil {
+			comb = comb.WithoutDeadCode()
 			for slotIdx, layout := range op.Pipeline.VertexBuffers {
 				sr := layout.StepRate
 				if layout.StepMode == GPUStepInstance && sr == 0 {
@@ -1215,7 +1216,9 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 		if b := unsupportedSoftBuiltin(op.ComputePipeline.Compute.IR); b != "" {
 			return nil, fmt.Errorf("gpu: the software device does not implement the %q builtin", b)
 		}
-		d.computePipelines[op.ID] = &softComputePipeline{desc: *op.ComputePipeline, prog: newSoftProgram(op.ComputePipeline.Compute.IR)}
+		desc := *op.ComputePipeline
+		desc.Compute.IR = desc.Compute.IR.WithoutDeadCode()
+		d.computePipelines[op.ID] = &softComputePipeline{desc: desc, prog: newSoftProgram(desc.Compute.IR)}
 	case GPUOpDestroyComputePipeline:
 		delete(d.computePipelines, op.ID)
 	case GPUOpCreateBLAS:

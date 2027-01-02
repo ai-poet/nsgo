@@ -50,6 +50,50 @@ func TestSoftwareDevicesShareCompiledStages(t *testing.T) {
 	}
 }
 
+// TestSoftwarePipelinesDropDeadCode checks that a pipeline whose constants turn a part of its shader off runs the very stage of one without that part.
+func TestSoftwarePipelinesDropDeadCode(t *testing.T) {
+	const lit = fullscreenVS + `
+const WAVES = false;
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+fn waves(x: f32) -> f32 { return sin(x * 3.0) + dpdx(x); }
+@fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+	var c = pos.x / 16.0;
+	if (WAVES) { c += waves(pos.y); }
+	return vec4<f32>(c, c, c, 1.0);
+}
+@compute @workgroup_size(4) fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+	var c = f32(id.x);
+	if (WAVES) { c += sin(c * 3.0); }
+	out[id.x] = c;
+}`
+	plain := strings.NewReplacer("	if (WAVES) { c += waves(pos.y); }\n", "", "	if (WAVES) { c += sin(c * 3.0); }\n", "").Replace(lit)
+	stages := func(src string) (fragment, compute *softCompiled) {
+		t.Helper()
+		dev, frame := fullscreenDraw(t, src, 16, 16)
+		p, err := wgsl.CompilePipeline(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame.Ops = []GPUResourceOp{{Kind: GPUOpCreateComputePipeline, ID: 2, ComputePipeline: &GPUComputePipelineDesc{Compute: GPUShaderStage{IR: p.IR, EntryPoint: "cs_main"}}}}
+		if _, err := dev.Submit(frame); err != nil {
+			t.Fatal(err)
+		}
+		draw, comp := dev.pipelines[1], dev.computePipelines[2]
+		if draw.prog.derivatives {
+			t.Error("derivatives that nothing reaches still make the stage run in quads")
+		}
+		return draw.prog.compile(draw.combined, softFragment), comp.prog.compile(comp.desc.Compute.IR, softCompute)
+	}
+	fragment, compute := stages(lit)
+	wantFragment, wantCompute := stages(plain)
+	if fragment.st == nil || fragment != wantFragment {
+		t.Error("the fragment stage is another than without the dead code")
+	}
+	if compute.st == nil || compute != wantCompute {
+		t.Error("the compute stage is another than without the dead code")
+	}
+}
+
 // TestSoftStageCacheTellsStagesApart checks that programs share a stage exactly when nothing that the compiler reads for it differs.
 func TestSoftStageCacheTellsStagesApart(t *testing.T) {
 	const src = `
