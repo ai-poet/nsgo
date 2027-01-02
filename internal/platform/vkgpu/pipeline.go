@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -654,6 +655,7 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		basePipelineIndex: -1,
 	}
 	var pipeline uint64
+	println("T vk.create", cacheHit, len(cachedBytes), time.Now().UnixMilli())
 	r = int32(vkCall(h.fn.createComputePipe, h.device, uintptr(pipeCache), 1, uintptr(unsafe.Pointer(&cpInfo)), 0, uintptr(unsafe.Pointer(&pipeline))))
 	runtime.KeepAlive(entryCStr)
 	runtime.KeepAlive(&cpInfo)
@@ -666,7 +668,7 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		return
 	}
 
-	// Persist pipeline cache blob on miss.
+	println("T", "vk.created", time.Now().UnixMilli())
 	if !cacheHit && pipeCache != 0 && blobCache != nil && cacheKey != "" {
 		var dataSize uintptr
 		if int32(vkCall(h.fn.getPipeCacheData, h.device, uintptr(pipeCache), uintptr(unsafe.Pointer(&dataSize)), 0)) == vkSuccess && dataSize > 0 && dataSize <= (32<<20) {

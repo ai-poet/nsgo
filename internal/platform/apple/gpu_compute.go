@@ -5,6 +5,7 @@ package apple
 import (
 	"fmt"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
@@ -60,7 +61,9 @@ func gpuNewComputePipeline(dev objc.ID, devGen uint64, p *driver.GPUComputePipel
 		return nil, fmt.Errorf("the Metal library lacks compute entry point %q", src.ComputeEntry)
 	}
 	defer fn.Send(selRelease)
+	println("T", "metal.state.begin", time.Now().UnixMilli())
 	state, err := gpuNewComputePipelineState(dev, fn, p)
+	println("T", "metal.state.end", time.Now().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -95,8 +98,10 @@ func gpuNewComputePipelineState(dev, fn objc.ID, p *driver.GPUComputePipelineDes
 						d.Send(sel("setBinaryArchives:"), arr)
 					}
 				}
+				println("T", "metal.archive-loaded", time.Now().UnixMilli())
 				var errObj objc.ID
 				s := dev.Send(sel("newComputePipelineStateWithDescriptor:options:reflection:error:"), d, uint(0), unsafe.Pointer(nil), unsafe.Pointer(&errObj))
+				println("T", "metal.state.made", time.Now().UnixMilli())
 				if s == 0 && archive != 0 {
 					// Stale or incompatible binary archive: retry cleanly without it.
 					d.Send(sel("setBinaryArchives:"), objc.ID(0))

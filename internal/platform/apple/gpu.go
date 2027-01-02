@@ -14,6 +14,7 @@ import (
 	"structs"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
@@ -1608,7 +1609,9 @@ func gpuGetMetalLibrary(dev objc.ID, devGen uint64, source string, preciseMath b
 		compileSource = gpuMetalPreciseSource(source)
 	}
 	var errObj objc.ID
+	println("T", "metal.library.begin", time.Now().UnixMilli())
 	lib := dev.Send(sel("newLibraryWithSource:options:error:"), NSString(compileSource), opts, unsafe.Pointer(&errObj))
+	println("T", "metal.library.end", time.Now().UnixMilli())
 	if lib == 0 {
 		return 0, fmt.Errorf("%s", errorText(errObj))
 	}
